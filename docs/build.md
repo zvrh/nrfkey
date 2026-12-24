@@ -13,6 +13,8 @@ uv run scripts/test.py
 
 uv manages the Python environment from [pyproject.toml](../pyproject.toml) and creates a local `uv.lock` on first use. [Setup](../scripts/setup.py) checks out the [pinned OpenSK revision](../third_party/opensk.rev), adds the Cortex-M target and LLVM tools, and installs cargo-binutils if needed. Initial setup needs network access. If the revision check fails, inspect the checkout with `git -C third_party/OpenSK status` and preserve local changes before switching commits.
 
+The build script uses the Cargo `application` profile for both application slots. It optimizes elliptic curve arithmetic for speed while limiting overall image size. The bootloader retains the size-optimized `release` profile. A manual `cargo build --release` of the application will use different optimization settings.
+
 ## Choose a signing identity
 
 Use a dedicated **ECDSA P-384** identity. Release builds request signatures exclusively through the SSH agent. They never load a private key file. For existing devices use the identity matching the bootloader's embedded public key. Generating a new identity cannot authorize updates for those devices.

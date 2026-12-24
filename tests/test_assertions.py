@@ -79,17 +79,22 @@ def verify_pin(proc, alg, protocol):
     )
     cred = reg.auth_data.credential_data
     assert reg.auth_data.is_user_verified() and cred.public_key[3] == alg
-    for allow in [None, [{"type": "public-key", "id": cred.credential_id}]]:
-        digest = token_bytes(32)
+    listed = [{"type": "public-key", "id": cred.credential_id}]
+    for lookup, login in [(None, None), (None, listed), (listed, listed)]:
         token = client.get_pin_token(pin, ClientPin.PERMISSION.GET_ASSERTION, rp)
-        result = ctap.get_assertion(
-            rp, digest, allow_list=allow,
-            pin_uv_param=protocol.authenticate(token, digest),
-            pin_uv_protocol=protocol.VERSION,
-        )
-        assert result.auth_data.is_user_verified() and result.auth_data.is_user_present()
-        assert result.credential["id"] == cred.credential_id
-        result.verify(digest, cred.public_key)
+        # Exercise a silent credential lookup followed by an interactive assertion.
+        for touch in [False, True]:
+            digest = token_bytes(32)
+            result = ctap.get_assertion(
+                rp, digest, allow_list=login if touch else lookup,
+                options={"up": touch},
+                pin_uv_param=protocol.authenticate(token, digest),
+                pin_uv_protocol=protocol.VERSION,
+            )
+            assert result.auth_data.is_user_verified()
+            assert result.auth_data.is_user_present() == touch
+            assert result.credential["id"] == cred.credential_id
+            result.verify(digest, cred.public_key)
     print(f"alg={alg} PIN protocol {protocol.VERSION}: resident login verified")
 
 

@@ -32,6 +32,18 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 
+# Keep the bootloader compact. Application slots have room for faster
+# field arithmetic during PIN negotiation and assertion signing.
+[profile.application]
+inherits = "release"
+opt-level = "s"
+
+[profile.application.package]
+crypto-bigint = { opt-level = 3 }
+primefield = { opt-level = 3 }
+primeorder = { opt-level = 3 }
+p256 = { opt-level = 3 }
+p384 = { opt-level = 3 }
 
 [features]
 slot-b = []

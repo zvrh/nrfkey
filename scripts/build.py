@@ -34,12 +34,14 @@ def compile_images(work, pub):
     (work / "dev.pub").write_bytes(fw.public_text(pub))
     env = dict(os.environ, NRFKEY_PUBLIC_HEX=pub.hex())
     for name, flags in IMAGES.items():
+        profile = "release" if name == "boot" else "application"
         run(
             [
                 "cargo",
                 "build",
                 "--locked",
-                "--release",
+                "--profile",
+                profile,
                 "--target",
                 TARGET,
                 "--target-dir",
@@ -50,7 +52,7 @@ def compile_images(work, pub):
             check=True,
         )
         elf = work / f"{name}.elf"
-        copyfile(Path("target") / TARGET / "release/nrfkey", elf)
+        copyfile(Path("target") / TARGET / profile / "nrfkey", elf)
         run(["rust-objcopy", "-O", "binary", elf, work / f"{name}.bin"], check=True)
 
     run(["rust-size", *(work / f"{n}.elf" for n in IMAGES)], check=True)
