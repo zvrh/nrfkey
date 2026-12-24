@@ -205,6 +205,9 @@ if __name__ == "__main__":
     Path("target/test-data/test-same.img").write_bytes(same_a)
     Path("target/test-data/test2.img").write_bytes(second)
     Path("target/test-data/test-lower.img").write_bytes(lower)
+    with patch.object(fw, "verify_header", wraps=fw.verify_header) as check:
+        assert fw.verify_bundle(bundle, pub) == ((8, 2), (same_a, second))
+        check.assert_called_once()
     assert verify(second, pub) == (8, 2)
     for pos in (
         0,
@@ -240,6 +243,7 @@ if __name__ == "__main__":
             self.sent = []
             self.received = bytearray()
             self.done = False
+            self.receipt = None
 
         def call(self, _, b, on_keepalive=None):
             self.sent.append(b)
@@ -251,6 +255,14 @@ if __name__ == "__main__":
                     device.STATUS.PROCESSING,
                 ):
                     on_keepalive(state)
+            if b.startswith((b"\x43\x10", b"\x43\x11")):
+                self.receipt = bytes(range(16))
+                return b"\0" + self.receipt
+            if b.startswith(b"\x43\x03"):
+                if b[2:] != self.receipt:
+                    return b"\x27"
+                self.receipt = None
+                return b"\0"
             if b == b"\x43\x01":
                 return b"\0" + self.release_point
             if b == b"\x43\0":
@@ -289,6 +301,7 @@ if __name__ == "__main__":
         assert fake.sent == [b"\x43\0"]
         device.maintain(["lock", "--confirm-erase-to-unlock"])
         assert fake.sent.count(b"\x43\x11SWD") == 1
+        assert fake.receipt is None
     for code in (0x2D, 0x2F, 0xF3):
         with (
             patch.object(fake, "call", return_value=bytes([code])),
@@ -302,7 +315,67 @@ if __name__ == "__main__":
                 raise AssertionError("Failed touch was accepted")
     # Drive the management CLI in both directions and inspect actual HID writes.
     package = Path("target/test-data/release.ab")
+    package.write_bytes(bytes(fw.MAX_BUNDLE + 1))
+    for size in [fw.MAX_BUNDLE + 1, 0]:
+        with patch.object(
+            Path, "stat", return_value=type("Stat", (), {"st_size": size})()
+        ):
+            try:
+                fw.read_limited(package, fw.MAX_BUNDLE)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("oversize file accepted")
+    package.write_bytes(full)
+    assert fw.read_limited(package, fw.MAX_BUNDLE) == full
     package.write_bytes(bundle)
+    for changed_key in [False, True]:
+        before, after = Fake(), Fake()
+        if changed_key:
+            after.release_point = public_point(
+                f"{wrong.key.get_name()} {wrong.key.get_base64()}".encode()
+            )
+
+        with (
+            patch.object(device, "normal", side_effect=[before, after]),
+            patch.object(device, "status", side_effect=[(7, 1, 0, 0), (8, 2, 0, 1)]),
+            patch.object(device, "transfer"),
+            patch.object(device.hid, "enumerate", return_value=[]),
+            patch.object(device.time, "sleep"),
+            redirect_stdout(StringIO()) as log,
+        ):
+            try:
+                device.maintain(["update", str(package)])
+            except ValueError as error:
+                assert (
+                    "Release key changed"
+                    if changed_key
+                    else "Maintenance receipt rejected"
+                ) in str(error)
+            else:
+                raise AssertionError("replacement device accepted")
+            assert "Confirmed" not in log.getvalue()
+    for receipt in (b"", bytes(16), b"x"):
+        fake = Fake()
+        with (
+            patch.object(device, "normal", return_value=fake),
+            patch.object(device, "request_update", return_value=receipt),
+            patch.object(device, "status", side_effect=[(7, 1, 0, 0), (8, 2, 0, 1)]),
+            patch.object(device, "transfer") as transfer,
+            patch.object(device.hid, "enumerate", return_value=[]),
+            patch.object(device.time, "sleep"),
+            redirect_stdout(StringIO()) as log,
+        ):
+            try:
+                device.maintain(["update", str(package)])
+            except ValueError as error:
+                assert (
+                    "Invalid maintenance receipt" if receipt else "identity unverified"
+                ) in str(error)
+            else:
+                raise AssertionError("missing or malformed receipt accepted")
+            assert transfer.called == (not receipt)
+            assert "Confirmed" not in log.getvalue()
     for invalid in (
         b"",
         pub[:-1],
@@ -399,6 +472,8 @@ if __name__ == "__main__":
         assert fake.sent == [
             b"\x43\x01",
             bytes([0x43, 0x10]) + sha384(expected[:512]).digest(),
+            b"\x43\x01",
+            b"\x43\x03" + bytes(range(16)),
         ]
         assert fake.done and bytes(fake.received) == expected
     print(

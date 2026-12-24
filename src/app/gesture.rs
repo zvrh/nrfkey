@@ -1,6 +1,7 @@
 // One authorization per fresh press. Release must be stable; interruption resets hold time.
 #[derive(Default)]
 pub struct Gesture {
+    last: Option<u64>,
     released: Option<u64>,
     armed: bool,
     held: Option<u64>,
@@ -16,6 +17,10 @@ impl Gesture {
             *self = Self::default();
             return false;
         };
+        if self.last.is_some_and(|last| now < last || now - last > 30) {
+            *self = Self::default();
+        }
+        self.last = Some(now);
         if !pressed {
             if self.held.take().is_some() {
                 self.armed = false

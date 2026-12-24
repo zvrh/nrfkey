@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+embedded-storage-async = { version = "0.4.2", optional = true }
+sequential-storage = { version = "=8.0.2", optional = true }
 hkdf = { version = "0.13", default-features = false, optional = true }
 chacha20poly1305 = { version = "0.10.1", optional = true, default-features = false, features = ["alloc"] }
 zeroize = { version = "1.8", default-features = false }
@@ -63,6 +65,8 @@ boot = [
 ]
 default = ["app"]
 app = [
+    "dep:embedded-storage-async",
+    "dep:sequential-storage",
     "dep:embassy-sync",
     "dep:chacha20poly1305",
     "dep:opensk",

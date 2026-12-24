@@ -110,8 +110,8 @@ pub fn led(grb: u32) {
 
     const P: usize = 0x4001c000;
     let mut seq = [0x8000u16; 26];
-    for i in 0..24 {
-        seq[i] = 0x8000 | if grb & (1 << (23 - i)) != 0 { 13 } else { 6 }
+    for (i, bit) in seq[..24].iter_mut().enumerate() {
+        *bit = 0x8000 | if grb & (1 << (23 - i)) != 0 { 13 } else { 6 }
     }
 
     wr(0x5000050c, 1 << 5);
@@ -149,6 +149,24 @@ pub const UICR: usize = 0x10001208;
 pub const GP: usize = 0x4000051c;
 pub const REASON: usize = 0x40000400;
 pub const MAIL: usize = 0x2003ff00;
+
+// Mailbox values are whole words. Consume each word before the next read.
+pub fn take_mail<const N: usize>(out: &mut [u8; N]) {
+    const { assert!(N == 32 || N == 48) }
+    let (words, _) = out.as_chunks_mut::<4>();
+    for (i, word) in words.iter_mut().enumerate() {
+        *word = rd(MAIL + 4 * i).to_le_bytes();
+        wr(MAIL + 4 * i, 0);
+    }
+}
+
+pub fn write_mail<const N: usize>(data: &[u8; N]) {
+    const { assert!(N == 32 || N == 48) }
+    let (words, _) = data.as_chunks::<4>();
+    for (i, &word) in words.iter().enumerate() {
+        wr(MAIL + 4 * i, u32::from_le_bytes(word));
+    }
+}
 
 pub fn locked() -> bool {
     rd(UICR) & 255 == 0
@@ -229,7 +247,7 @@ pub const YELLOW: u32 = 0x303000;
 
 pub fn blink(color: u32, half_ms: u64) {
     led(
-        if embassy_time::Instant::now().as_millis() / half_ms % 2 == 0 {
+        if (embassy_time::Instant::now().as_millis() / half_ms).is_multiple_of(2) {
             color
         } else {
             0

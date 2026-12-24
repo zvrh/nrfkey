@@ -9,9 +9,12 @@ pub const SLOT_B: usize = SLOT_A + SIZE;
 pub const STORAGE: usize = SLOT_B + SIZE;
 pub const FLASH_END: usize = 0x100000;
 
-pub const BANK_LEN: usize = 192 * 1024;
-pub const BANK_B: usize = STORAGE + BANK_LEN;
-pub const KV_MAGIC: u32 = 0x4b565333;
+// Independent sequential-storage maps for records and commit journals.
+pub const COLD: usize = STORAGE;
+pub const COLD_HEAD: usize = COLD + 76 * PAGE;
+pub const HOT: usize = COLD_HEAD + 4 * PAGE;
+pub const HOT_HEAD: usize = HOT + 4 * PAGE;
+const _: () = assert!(HOT_HEAD + 12 * PAGE == FLASH_END);
 
 // GPREGRET carries boot requests and the trial flag across resets.
 pub const NORMAL: u32 = 0;
@@ -20,7 +23,6 @@ pub const UPDATE: u32 = 0xd6;
 pub const TRIAL: u32 = 0x73;
 pub const CONFIRM: u32 = 0xac;
 
-const _: () = assert!(BANK_LEN % PAGE == 0 && BANK_B + BANK_LEN == FLASH_END);
 const _: () = assert!(HEADER == 512 && STORAGE == 0xa0000 && STATE == ROOT + PAGE);
 
 pub fn rev3(part: u32, variant: u32) -> bool {

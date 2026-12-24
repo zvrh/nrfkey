@@ -45,21 +45,33 @@ fn main() -> ! {
     };
 
     led(8);
-    let reason = rd(0x40000400);
-    wr(0x40000400, reason);
+    let reason = rd(REASON);
+    wr(REASON, reason);
+    if reason != 4 {
+        clear_receipt();
+    }
     let mut rng = Rng::new_blocking(p.rng);
     rng.set_bias_correction(true);
 
     // Clear each mailbox word as the derived key is read.
     let mut key = zeroize::Zeroizing::new([0u8; 32]);
-    for (i, c) in key.chunks_exact_mut(4).enumerate() {
-        c.copy_from_slice(&rd(MAIL + 4 * i).to_le_bytes());
-        wr(MAIL + 4 * i, 0)
-    }
+    take_mail(&mut key);
 
     let mut prefix = [0u8; 16];
     rng.blocking_fill_bytes(&mut prefix);
-    let store = Store::open(key, prefix);
+    let Ok(store) = Store::open(key, prefix, trial) else {
+        if trial {
+            reboot(NORMAL);
+        }
+        // Never expose a stale credential set or reset-loop on media errors.
+        loop {
+            dog.pet();
+            pulse(RED, 100);
+            embassy_time::block_for(Duration::from_millis(100));
+            pulse(RED, 100);
+            embassy_time::block_for(Duration::from_millis(700));
+        }
+    };
 
     let mut ctap = Ctap::new(Device {
         hid: ctap_tx::start(usb(p.usbd)),
@@ -248,6 +260,16 @@ impl core::fmt::Write for Sink {
 
 impl key_store::Helper for Device {}
 
+// Reserved RAM above the 48-byte update digest survives the DFU, trial
+// and confirmation software resets. Never expose its contents on read.
+const RECEIPT: usize = MAIL + 64;
+
+fn clear_receipt() {
+    for i in 0..4 {
+        wr(RECEIPT + 4 * i, 0);
+    }
+}
+
 impl Env for Device {
     type Rng = Self;
     type Clock = Self;
@@ -334,16 +356,32 @@ impl Env for Device {
                 response
             }
 
-            [0x10, id @ ..] if id.len() == 48 => {
+            [0x03, token @ ..] if token.len() == 16 => {
+                let matches = token.iter().any(|b| *b != 0)
+                    && token
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .enumerate()
+                        .all(|(i, c)| *c == rd(RECEIPT + 4 * i).to_le_bytes());
+                if !matches {
+                    return Some(denied());
+                }
+                clear_receipt();
+                vec![0]
+            }
+
+            [0x10, id @ ..] => {
+                let Ok(id) = <&[u8; 48]>::try_from(id) else {
+                    return Some(denied());
+                };
                 if let Err(error) = self.authorize_update(channel) {
                     pulse(RED, 400);
                     return Some(vec![error as u8]);
                 }
-                for (i, c) in id.chunks_exact(4).enumerate() {
-                    wr(MAIL + 4 * i, u32::from_le_bytes(c.try_into().unwrap()))
-                }
+                write_mail(id);
                 self.reset = UPDATE;
-                vec![0]
+                self.issue_receipt()
             }
 
             [0x11, b'S', b'W', b'D'] => {
@@ -357,7 +395,7 @@ impl Env for Device {
                     return Some(denied());
                 }
                 self.reset = LOCK;
-                vec![0]
+                self.issue_receipt()
             }
             _ => denied(),
         })
@@ -365,6 +403,15 @@ impl Env for Device {
 }
 
 impl Device {
+    fn issue_receipt(&mut self) -> Vec<u8> {
+        let mut reply = vec![0; 17];
+        self.rng.blocking_fill_bytes(&mut reply[1..]);
+        for (i, &c) in reply[1..].as_chunks::<4>().0.iter().enumerate() {
+            wr(RECEIPT + 4 * i, u32::from_le_bytes(c));
+        }
+        reply
+    }
+
     fn authorize_update(&mut self, channel: Channel) -> CtapResult<()> {
         let Channel::MainHid(cid) = channel;
         let mut action = Gesture::default();

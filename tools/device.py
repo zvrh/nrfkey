@@ -4,7 +4,6 @@ import sys
 import time
 from base64 import b64decode, b64encode
 from hashlib import sha256, sha384
-from pathlib import Path
 from struct import pack, unpack, unpack_from
 
 import hid
@@ -13,9 +12,9 @@ from fido2.ctap import STATUS
 from fido2.hid import CTAPHID, CtapHidDevice
 
 if __package__:
-    from .fw import HEADER, public_point, public_text, split_bundle, verify
+    from . import fw
 else:
-    from fw import HEADER, public_point, public_text, split_bundle, verify
+    import fw
 
 
 def normal():
@@ -75,10 +74,13 @@ def request_update(dev, image):
         "Hands off first. Wait for flashing PURPLE, then hold for 5 seconds until GREEN.",
         flush=True,
     )
-    command(dev, b"\x10" + sha384(image[:HEADER]).digest(), on_keepalive=progress)
+    receipt = command(
+        dev, b"\x10" + sha384(image[: fw.HEADER]).digest(), on_keepalive=progress
+    )
     print(
         "Release now. Update authorized. Waiting for the USB bootloader...", flush=True
     )
+    return receipt
 
 
 def status(dev):
@@ -99,8 +101,8 @@ def release_key(dev):
         ) from error
     if len(point) != 97 or point[0] != 4:
         raise ValueError("Invalid firmware verification key from device")
-    key = public_point(point)
-    blob = b64decode(public_text(key).split()[1])
+    key = fw.public_point(point)
+    blob = b64decode(fw.public_text(key).split()[1])
     fingerprint = b64encode(sha256(blob).digest()).decode("ascii").rstrip("=")
     print(f"Device release key: SHA256:{fingerprint}", flush=True)
     return key
@@ -132,7 +134,7 @@ def transfer(image):
     d.open_path(paths[0]["path"])
     try:
         # Send the header separately so the device can verify it before receiving the body.
-        for start, end in ((0, HEADER), (HEADER, len(image))):
+        for start, end in ((0, fw.HEADER), (fw.HEADER, len(image))):
             for off in range(start, end, 56):
                 send_report(d, 1, off, image[off : min(off + 56, end)])
         send_report(d, 2, len(image))
@@ -183,14 +185,17 @@ def maintain(args):
                     "SWD lock. Unlock requires full erase. Release, then hold RED for 8 s.",
                     flush=True,
                 )
-                command(dev, b"\x11SWD")
+                key = release_key(dev)
+                receipt = command(dev, b"\x11SWD")
                 expected = (v, s, 1, slot)
                 image = None
 
             case ["update", file]:
                 key = release_key(dev)
-                image = split_bundle(Path(file).read_bytes(), key)[1 - slot]
-                nv, ns = verify(image, key)
+                (nv, ns), images = fw.verify_bundle(
+                    fw.read_limited(file, fw.MAX_BUNDLE), key
+                )
+                image = images[1 - slot]
                 confirm_version(v, s, nv, ns)
                 if hid.enumerate(0xCAFE, 0x5285):
                     raise RuntimeError("Disconnect existing DFU device")
@@ -198,7 +203,7 @@ def maintain(args):
                     f"Target slot {chr(66 - slot)} {nv}/{ns}.",
                     flush=True,
                 )
-                request_update(dev, image)
+                receipt = request_update(dev, image)
                 expected = (nv, ns, locked, 1 - slot)
             case _:
                 raise ValueError(
@@ -206,6 +211,8 @@ def maintain(args):
                 )
     finally:
         dev.close()
+    if receipt and (len(receipt) != 16 or not any(receipt)):
+        raise ValueError("Invalid maintenance receipt")
     if image is not None:
         transfer(image)
     for _ in range(90):
@@ -214,6 +221,20 @@ def maintain(args):
             dev = normal()
             try:
                 if status(dev) == expected:
+                    if release_key(dev) != key:
+                        raise ValueError("Release key changed after restart")
+                    if not receipt:
+                        raise ValueError(
+                            "Legacy firmware: version and key match, device identity unverified. Check status before retrying."
+                        )
+                    try:
+                        result = command(dev, b"\x03" + receipt)
+                    except ValueError as error:
+                        raise ValueError(
+                            "Maintenance receipt rejected. Check the connected device and firmware version."
+                        ) from error
+                    if result:
+                        raise ValueError("Unexpected receipt response")
                     print("Confirmed", expected)
                     return
             finally:

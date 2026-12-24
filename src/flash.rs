@@ -27,19 +27,24 @@ fn mode(v: u32) {
 }
 
 pub fn erase(a: usize) {
-    assert!(a >= WRITE_START && a < FLASH_END && a % 4096 == 0);
+    assert!((WRITE_START..FLASH_END).contains(&a) && a.is_multiple_of(PAGE));
     mode(2);
     wr(NV + 0x508, a as _);
     mode(0);
-    assert!((a..a + 4096).step_by(4).all(|i| rd(i) == u32::MAX))
+    assert!((a..a + PAGE).step_by(4).all(|i| rd(i) == u32::MAX))
 }
 
 pub fn program(a: usize, data: &[u8]) {
-    assert!(a >= WRITE_START && a % 4 == 0 && a + data.len() <= FLASH_END);
+    assert!(
+        (WRITE_START..=FLASH_END).contains(&a)
+            && a.is_multiple_of(4)
+            && data.len() <= FLASH_END - a
+    );
+    // DFU and the storage adapter both provide complete NVMC words.
+    let (words, tail) = data.as_chunks::<4>();
+    assert!(tail.is_empty());
     mode(1);
-    for (i, b) in data.chunks(4).enumerate() {
-        let mut w = [255; 4];
-        w[..b.len()].copy_from_slice(b);
+    for (i, &w) in words.iter().enumerate() {
         let n = u32::from_le_bytes(w);
         if n != u32::MAX {
             wr(a + 4 * i, n);
@@ -51,7 +56,7 @@ pub fn program(a: usize, data: &[u8]) {
 }
 
 pub fn bytes(a: usize, n: usize) -> &'static [u8] {
-    assert!(a >= ROOT && a <= FLASH_END && n <= FLASH_END - a);
+    assert!((ROOT..=FLASH_END).contains(&a) && n <= FLASH_END - a);
     unsafe { core::slice::from_raw_parts(a as *const u8, n) }
 }
 

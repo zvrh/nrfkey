@@ -13,14 +13,14 @@ The relying party is the service where you register the key. The firmware releas
 
 ## Device key initialization
 
-The [bootloader](../src/boot/secret.rs) creates the device secret only when the root page and storage area are blank. A damaged root page stops startup. Replacing the secret would make existing records unreadable.
+The [bootloader](../src/boot/provision.rs) can resume interrupted root initialization while all credential pages remain blank. A damaged committed root stops startup. Replacing the secret would make existing records unreadable.
 
 ```mermaid
 flowchart TD
     A[Bootloader starts application boot] --> B{Root initialized?}
-    B -->|No| C{Root and storage blank?}
+    B -->|No| C{Recoverable root and blank storage?}
     C -->|No| X[Stop]
-    C -->|Yes| D[Hardware RNG generates secret and salt]
+    C -->|Yes| D[Reuse verified root or generate secret and salt]
     D --> E[Write root page with checksum and initialization marker]
     E --> F{SHA-384 checksum valid?}
     B -->|Yes| F
@@ -81,27 +81,41 @@ The [firmware manifest](../Cargo.toml) pins the [OpenSK source](https://github.c
 
 ## Flash record layout
 
-The [record writer](../src/app/store.rs) appends fields in this order. Each record costs **52 bytes plus the payload and 0–3 bytes of alignment padding**. Bank headers are separate.
+The [bounded NOR adapter](../src/app/pages.rs) exposes four disjoint maps to [sequential-storage 8.0.2](https://docs.rs/sequential-storage/8.0.2/sequential_storage/map/struct.MapStorage.html). Each map recycles its own 4 KiB pages. See [addresses](architecture.md#flash-layout). Only OpenSK's `GLOBAL_SIGNATURE_COUNTER` and `PIN_FAILS` use the hot pool. The other keys, including PIN properties, credentials and master keys, use the cold pool.
+
+The map key is a little-endian u16. The [application value](../src/app/store.rs) has this layout before the library adds its own framing and word padding.
 
 ```text
 Offset       Bytes   Field
-0                4   Descriptor (16-bit record key and 16-bit payload length)
-4                4   Bitwise complement of descriptor
-8               24   Nonce
-32               N   Ciphertext
-32 + N          16   Poly1305 tag
-48 + N           P   Padding to a four-byte boundary
-48 + N + P       4   Commit word, programmed to zero last
+0                1   Kind (0 value, 1 tombstone, 2 checkpoint)
+1               16   Random prefix generated at application startup
+17               8   Shared little-endian nonce counter
+25               N   Ciphertext
+25 + N          16   Poly1305 tag
 ```
 
-The nonce combines a random 16-byte startup prefix with an eight-byte little-endian counter. The 12 bytes of associated data encode the bank generation, flash address and descriptor as three little-endian words. This binds the ciphertext to its location and metadata. During compaction the store decrypts live records and encrypts them again at their new addresses.
+XChaCha20-Poly1305 associated data consists of `NKV`, byte 1, pool byte (0 cold, 1 hot), the little-endian key and the kind. A single counter covers all four maps. Relocation preserves ciphertext. An authenticated tombstone has zero plaintext bytes and remains the latest value until the key is reused. A live empty value has kind 0. The RAM index keeps key numbers, authentication tags, size and deletion state. The maps cache page states and up to 224 key locations each.
+
+Values are limited to 4,000 B. The cold index allows 512 distinct keys including tombstones, with a 288 KiB live item budget including item headers and padding. Additional space allows recycling and deletion. Page tails can cause earlier exhaustion. The configured limit of 192 resident credentials is unchanged. Actual capacity depends on serialized sizes and other settings.
+
+## Recovery after interrupted writes
+
+The library iterator can skip CRC-invalid items. To detect a missing latest value or deletion, each pool also maintains a journal under key 65535. Its state digest is SHA-256 over the pool byte followed by ordered pairs of key number and latest authentication tag, including tombstones.
+
+1. Append an encrypted prepare entry containing both the current and intended digests.
+2. Append the encrypted value or tombstone to the data map.
+3. Append the encrypted committed digest. If the data map reports full, restore the index entry and commit the original digest.
+
+On startup, authenticate the returned records, rebuild the ordered index and compare its digest to the journal. An interrupted prepare permits either listed outcome. A normal boot seals the observed outcome. Trial firmware cannot program or erase flash, including through the library repair path. A missing checkpoint is accepted only for an empty index in that pool. A mismatch stops startup and triggers two red flashes per second in confirmed firmware. A failed trial resets without confirming.
+
+These checks apply to individual updates. They do not provide cross-key transactions, protect against simultaneous loss of both maps, or prevent replay of a consistent pool snapshot. An uncommitted outcome can become visible after a reset. Physical erasure of deleted ciphertext depends on page recycling.
 
 ## What exposure means
 
 | Exposed material | Consequence |
 | --- | --- |
-| Credential banks alone | Record identifiers, lengths and old records can be visible. Payloads remain encrypted without the storage key. |
-| Storage key and banks | Discoverable private keys and OpenSK master keys can be recovered. Non-discoverable credentials also require the corresponding credential IDs. |
+| Credential pools alone | Record identifiers, lengths and old records can be visible. Payloads remain encrypted without the storage key. |
+| Storage key and pools | Discoverable private keys and OpenSK master keys can be recovered. Non-discoverable credentials also require the corresponding credential IDs. |
 | Full flash including the root page | The root secret and salt allow the storage key to be derived again. |
 | Application memory or malicious trusted firmware | Runtime keys and decrypted credentials may be accessible. |
 

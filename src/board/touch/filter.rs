@@ -19,6 +19,41 @@ impl Reading {
     }
 }
 
+// Record every transition in the sampling task, including invalid scans.
+// A caller seeing only the latest state must not miss a release and re-press.
+#[derive(Clone, Copy)]
+pub struct History {
+    reading: Option<Reading>,
+    changes: u32,
+}
+
+impl History {
+    pub const EMPTY: Self = Self {
+        reading: None,
+        changes: 0,
+    };
+
+    pub fn push(&mut self, now: u64, active: Option<bool>) {
+        if let Some(prev) = self.reading {
+            if prev.at(now).is_none() {
+                self.changes = self.changes.wrapping_add(2);
+            } else if Some(prev.active) != active {
+                self.changes = self.changes.wrapping_add(1);
+            }
+        } else if active.is_some() {
+            self.changes = self.changes.wrapping_add(1);
+        }
+        self.reading = active.map(|v| Reading::new(now, v));
+    }
+
+    pub fn read(self, now: u64, seen: &core::cell::Cell<u32>) -> Option<bool> {
+        if self.changes.wrapping_sub(seen.replace(self.changes)) > 1 {
+            return None;
+        }
+        self.reading?.at(now)
+    }
+}
+
 #[derive(Default)]
 pub struct Filter {
     base: i32,

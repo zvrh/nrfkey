@@ -11,7 +11,7 @@ NRFKey assumes a trusted provisioning workstation, bootloader and release signer
 | Signing private key | Dedicated P-384 identity accessed through the SSH agent | Restrict agent access, require user confirmation where available and protect encrypted backups |
 | Verification key | Embedded in the bootloader and applications, readable over USB | Publish the fingerprint through an authenticated channel |
 | Device root secret | Dedicated flash page initialized on first boot | Never copy between devices or include in diagnostic dumps |
-| Credentials and settings | Encrypted records in two flash banks | Full erase destroys access. The signing key cannot recover credentials |
+| Credentials and settings | Encrypted records in hot and cold flash pools | Full erase destroys access. The signing key cannot recover credentials |
 
 The CLI reads the release public key from the running application. This query does not expose FIDO credentials, device secrets or the signing private key. A device-reported key alone cannot authenticate the device or publisher. Compare its fingerprint with an independent trusted record. The bootloader independently checks its own embedded key before accepting an update.
 
@@ -29,7 +29,7 @@ A leaked signing key allows an attacker to sign malicious updates. Losing the si
 
 **Device secrets.** On first boot the [key initialization code](../src/boot/secret.rs) uses the hardware random generator to create a 32-byte secret and a 32-byte salt. A SHA-384 checksum detects corruption. HKDF-SHA384 derives a storage key independent of release numbers. The bootloader passes the derived key through reserved RAM and restricts access to the root page with the hardware ACL.
 
-**Credential storage.** The [store](../src/app/store.rs) uses XChaCha20-Poly1305 with a random 16-byte startup prefix and a counter for nonces. Associated data binds the bank generation, address, record key and length. Metadata and old records can remain visible. Encryption does not prevent replay of a complete flash snapshot or protect keys from malicious trusted firmware. A FIDO reset does not guarantee physical removal of old records.
+**Credential storage.** The [store](../src/app/store.rs) uses XChaCha20-Poly1305 with a random 16-byte startup prefix and a counter for nonces. Associated data binds the logical format, pool, key and record kind so page recycling can move ciphertext. Each pool checks its own encrypted index digest on startup. Replaying a consistent snapshot of a single pool can roll back that pool independently. Metadata and old records can remain visible. Encryption does not prevent replay of a complete flash snapshot or protect keys from malicious trusted firmware. A FIDO reset does not guarantee physical removal of old records.
 
 See [Credential storage and encryption](credential-storage.md) for key derivation, diagrams of both credential types, the flash record layout and the consequences of key exposure.
 

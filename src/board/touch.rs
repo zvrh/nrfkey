@@ -24,21 +24,21 @@ pub(super) struct Hardware {
     pub fall: Peri<'static, PPI_CH2>,
 }
 
-static LAST: Mutex<Cell<Option<filter::Reading>>> = Mutex::new(Cell::new(None));
+static LAST: Mutex<Cell<filter::History>> = Mutex::new(Cell::new(filter::History::EMPTY));
 
-pub struct TouchSensor(());
+pub struct TouchSensor(Cell<u32>);
 
 impl TouchSensor {
     // An absent or stale scan is neither a release nor proof of a continuing hold.
     pub fn read(&self) -> Option<bool> {
-        let reading = free(|cs| LAST.borrow(cs).get())?;
-        reading.at(Instant::now().as_millis())
+        let history = free(|cs| LAST.borrow(cs).get());
+        history.read(Instant::now().as_millis(), &self.0)
     }
 }
 
 pub(super) fn start(hw: Hardware) -> TouchSensor {
     super::EXEC.spawner().spawn(sample(hw).unwrap());
-    TouchSensor(())
+    TouchSensor(Cell::new(0))
 }
 
 #[embassy_executor::task]
@@ -67,6 +67,7 @@ async fn sample(hw: Hardware) {
 
     let mut edge = sense.event_in();
     let mut filter = Filter::default();
+    let mut history = filter::History::EMPTY;
     loop {
         let mut ticks = [0; SAMPLES];
         for tick in &mut ticks {
@@ -81,10 +82,9 @@ async fn sample(hw: Hardware) {
             }
             Delay::after_millis(1).await;
         }
-        let state = filter
-            .update(ticks)
-            .map(|active| filter::Reading::new(Instant::now().as_millis(), active));
-        free(|cs| LAST.borrow(cs).set(state));
+        let state = filter.update(ticks);
+        history.push(Instant::now().as_millis(), state);
+        free(|cs| LAST.borrow(cs).set(history));
         if state.is_none() && !filter.settling() {
             Delay::after_millis(100).await;
         }

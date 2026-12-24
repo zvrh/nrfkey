@@ -4,7 +4,6 @@ use sha2::{Digest, Sha384};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Image {
     slot: usize,
-    release: u32,
     security: u32,
     len: usize,
     id: [u8; 48],
@@ -47,7 +46,10 @@ fn manifest(b: &[u8], slot: usize) -> Option<Image> {
 
     for (offset, base) in [(24, SLOT_A), (80, SLOT_B)] {
         let len = word(b, offset + 4) as usize;
-        if word(b, offset) as usize != base || !(8..=SIZE - HEADER).contains(&len) || len % 4 != 0 {
+        if word(b, offset) as usize != base
+            || !(8..=SIZE - HEADER).contains(&len)
+            || !len.is_multiple_of(4)
+        {
             return None;
         }
     }
@@ -61,7 +63,6 @@ fn manifest(b: &[u8], slot: usize) -> Option<Image> {
         .ok()?;
     Some(Image {
         slot,
-        release: word(b, 8),
         security: word(b, 12),
         len: word(b, if slot == SLOT_A { 28 } else { 84 }) as usize,
         id: hash(b),
@@ -74,7 +75,7 @@ fn image(a: usize) -> Option<Image> {
     let sp = rd(a + HEADER);
     let pc = rd(a + HEADER + 4) as usize;
     if !(0x20000008..=0x2003ff00).contains(&sp)
-        || sp % 8 != 0
+        || !sp.is_multiple_of(8)
         || pc % 2 != 1
         || !(a + HEADER..a + HEADER + v.len).contains(&pc)
         || hash(bytes(a + HEADER, v.len)) != payload_digest(h, a)
@@ -167,9 +168,12 @@ fn confirmed(s: State) -> Image {
 }
 
 fn prepare(s: State) -> Option<State> {
+    if s.phase != STABLE {
+        return None;
+    }
     let old = confirmed(s);
     let new = image(other(old.slot))?;
-    if s.phase != STABLE || !allowed(old, new) {
+    if !allowed(old, new) {
         return None;
     }
     Some(save(s, PENDING, s.old, new.id))

@@ -14,10 +14,22 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 SLOTS = (0x20000, 0x60000)
 HEADER = 512
 MAX_BODY = 0x40000 - HEADER
+MAX_BUNDLE = HEADER + 2 * MAX_BODY
 MAGIC = b"NRFKMAN1"
 BOARD = b"NRFK5284"
 SIGNED = 136
 SELECTOR = SIGNED + 96
+
+
+def read_limited(path, limit):
+    path = Path(path)
+    if path.stat().st_size > limit:
+        raise ValueError(f"File exceeds {limit} bytes: {path}")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"File exceeds {limit} bytes: {path}")
+    return data
 
 
 def public_point(data):
@@ -159,12 +171,12 @@ def verify(image, pub, expected=None):
     return version
 
 
-def split_bundle(bundle, pub):
-    """Materialize slot-specific USB images from one shared signed header."""
-    if not HEADER + 16 <= len(bundle) <= HEADER + 2 * MAX_BODY:
+def verify_bundle(bundle, pub):
+    """Authenticate both payloads and return the signed versions and USB images."""
+    if not HEADER + 16 <= len(bundle) <= MAX_BUNDLE:
         raise ValueError("Invalid bundle length")
     header = bundle[:HEADER]
-    _, entries = verify_header(header, pub)
+    version, entries = verify_header(header, pub)
     if any(header[SELECTOR : SELECTOR + 4]):
         raise ValueError("Bundle slot selector must be zero")
     cursor = HEADER
@@ -180,14 +192,18 @@ def split_bundle(bundle, pub):
         cursor = end
     if cursor != len(bundle):
         raise ValueError("Trailing bundle data")
-    return tuple(images)
+    return version, tuple(images)
+
+
+def split_bundle(bundle, pub):
+    return verify_bundle(bundle, pub)[1]
 
 
 def factory(boot, image, pub):
     verify(image, pub, SLOTS[0])
     if not 8 <= len(boot) <= 0x1D000:
         raise ValueError("Boot size")
-    record = pack("<II", 1, 1) + sha384(image[:512]).digest() + bytes(48)
+    record = pack("<II", 1, 1) + sha384(image[:HEADER]).digest() + bytes(48)
     record += sha384(record).digest() + b"NSK3"
     return (boot.ljust(0x1E000, b"\xff") + record).ljust(0x20000, b"\xff") + image
 
@@ -195,11 +211,11 @@ def factory(boot, image, pub):
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["public", source, out]:
-            point = public_point(Path(source).read_bytes())
+            point = public_point(read_limited(source, 16384))
             with Path(out).open("xb") as f:
                 f.write(public_text(point))
         case ["sign", public, version, security, a, b, out]:
-            pub = public_point(Path(public).read_bytes())
+            pub = public_point(read_limited(public, 16384))
             from paramiko import Agent
 
             with closing(Agent()) as agent:
@@ -208,15 +224,15 @@ if __name__ == "__main__":
                     pub,
                     int(version),
                     int(security),
-                    Path(a).read_bytes(),
-                    Path(b).read_bytes(),
+                    read_limited(a, MAX_BODY),
+                    read_limited(b, MAX_BODY),
                 )
             with Path(out).open("xb") as f:
                 f.write(bundle)
         case ["factory", boot, image, pub, out]:
-            key = public_point(Path(pub).read_bytes())
-            a, _ = split_bundle(Path(image).read_bytes(), key)
-            Path(out).write_bytes(factory(Path(boot).read_bytes(), a, key))
+            key = public_point(read_limited(pub, 16384))
+            a, _ = split_bundle(read_limited(image, MAX_BUNDLE), key)
+            Path(out).write_bytes(factory(read_limited(boot, 0x1D000), a, key))
         case _:
             sys.exit(
                 "public INPUT OPENSSH_PUB | sign PUBLIC RELEASE SECURITY BIN_A BIN_B OUT | factory BOOT BUNDLE PUBLIC OUT"

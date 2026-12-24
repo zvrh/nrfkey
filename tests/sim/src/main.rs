@@ -28,18 +28,54 @@ mod flash {
         unsafe { FLASH[a] ^= 1 }
     }
 
+    // Only the simulator thread owns the flash image and the injection budget.
+    static mut BUDGET: Option<usize> = None;
+    static mut ERASES: [u32; 256] = [0; 256];
+    pub fn interrupt_after(words: Option<usize>) {
+        unsafe {
+            BUDGET = words;
+        }
+    }
+    pub fn erases(from: usize, to: usize) -> u32 {
+        (from / PAGE..to / PAGE).map(|i| unsafe { ERASES[i] }).sum()
+    }
+    pub fn restore(snapshot: &[u8]) {
+        assert_eq!(snapshot.len(), FLASH_END - STORAGE);
+        unsafe {
+            FLASH[STORAGE..].copy_from_slice(snapshot);
+        }
+    }
+    fn tick() {
+        unsafe {
+            if let Some(n) = BUDGET {
+                if n == 0 {
+                    std::panic::resume_unwind(Box::new("cut"));
+                }
+                BUDGET = Some(n - 1);
+            }
+        }
+    }
+
     pub fn erase(a: usize) {
-        assert!(a % 4096 == 0 && a < 1048576);
+        tick();
+        unsafe {
+            ERASES[a / PAGE] += 1;
+        }
+        assert!(a.is_multiple_of(PAGE) && a < FLASH_END);
         unsafe { (&raw mut FLASH).cast::<u8>().add(a).write_bytes(255, 4096) }
     }
 
     pub fn program(a: usize, d: &[u8]) {
-        assert!(a % 4 == 0 && bytes(a, d.len()).iter().all(|x| *x == 255));
-        unsafe {
-            (&raw mut FLASH)
-                .cast::<u8>()
-                .add(a)
-                .copy_from_nonoverlapping(d.as_ptr(), d.len())
+        assert!(a.is_multiple_of(4) && bytes(a, d.len()).iter().all(|x| *x == 255));
+        for (i, part) in d.chunks(4).enumerate() {
+            if part.iter().all(|b| *b == 255) {
+                continue;
+            }
+            tick();
+            let at = a + i * 4;
+            unsafe {
+                FLASH[at..at + part.len()].copy_from_slice(part);
+            }
         }
     }
 }
@@ -47,6 +83,7 @@ mod flash {
 use flash::*;
 
 include!("../../../src/boot/install.rs");
+include!("../../../src/boot/provision.rs");
 
 use opensk::api::persist::Persist;
 
@@ -66,7 +103,7 @@ fn upload(b: &[u8], id: [u8; 48]) -> Option<bool> {
     let mut t = Transfer::new(id, confirmed(state()));
     for part in [&b[..HEADER], &b[HEADER..]] {
         for data in part.chunks(56) {
-            assert_eq!(t.push(&packet(t.next, data))?, false)
+            assert!(!t.push(&packet(t.next, data))?)
         }
     }
     t.push(&packet(b.len(), &[]))
@@ -143,6 +180,20 @@ fn test_touch() {
     let mut gesture = Gesture::default();
     assert!(!gesture.sample(0, filter.update(scan(160)), 30));
     assert!(!gesture.sample(30, filter.update(scan(160)), 30));
+    let mut history = touch_filter::History::EMPTY;
+    let seen = core::cell::Cell::new(0);
+    history.push(0, Some(true));
+    assert_eq!(history.read(0, &seen), Some(true));
+    history.push(14, Some(false));
+    history.push(28, Some(true));
+    assert_eq!(history.read(28, &seen), None);
+    history.push(42, None);
+    history.push(56, Some(true));
+    assert_eq!(history.read(56, &seen), None);
+    history.push(86, Some(true));
+    assert_eq!(history.read(86, &seen), None);
+    history.push(100, Some(false));
+    assert_eq!(history.read(100, &seen), Some(false));
     let last = Reading::new(40, filter.update(scan(200)).unwrap());
     assert!(!gesture.sample(40, last.at(40), 30));
     assert_eq!(last.at(69), Some(true));
@@ -167,6 +218,9 @@ fn test_touch() {
     println!("Touch capture window, median, drift, hysteresis and invalid scan recovery passed");
 }
 
+mod faults;
+use faults::*;
+
 fn main() {
     test_touch();
     assert!(rev3(0x52840, 0x41414630));
@@ -178,50 +232,49 @@ fn main() {
     for t in [450, 699, 1150] {
         assert_eq!(prompt_color(0x303000, t), 0)
     }
-    // All three authorization paths require a fresh touch after a stable release.
     for hold in [30, 5000, 8000] {
-        let mut gesture = Gesture::default();
-        assert!(!gesture.sample(0, Some(false), hold));
-        assert!(!gesture.sample(9000, Some(false), hold));
-        assert!(!gesture.sample(9010, Some(true), hold));
-        assert!(!gesture.sample(9010 + hold - 1, Some(true), hold));
-        assert!(gesture.sample(9010 + hold, Some(true), hold));
-        assert!(!gesture.sample(9010 + hold + 1, Some(false), hold));
+        let mut g = Gesture::default();
+        for t in [0, 15, 30] {
+            assert!(!g.sample(t, Some(false), hold));
+        }
+        assert!(!g.sample(40, Some(true), hold));
+        // Neither a stale hold nor a stale release can authorize.
+        assert!(!g.sample(100 + hold, Some(true), hold));
+        assert!(!g.sample(200 + hold, Some(false), hold));
+        assert!(!g.sample(300 + hold, Some(false), hold));
+        for t in (310 + hold..=310 + hold * 2).step_by(10) {
+            assert!(!g.sample(t, Some(true), hold));
+        }
+        let start = 400 + hold * 2;
+        for t in [start, start + 15, start + 30] {
+            assert!(!g.sample(t, Some(false), hold));
+        }
+        for t in (0..hold).step_by(10) {
+            assert!(!g.sample(start + 40 + t, Some(true), hold));
+        }
+        assert!(g.sample(start + 40 + hold, Some(true), hold));
+        assert!(!g.sample(start + 41 + hold, Some(true), hold));
     }
-
     use UpdatePhase::*;
     let mut update = Gesture::default();
     assert_eq!(update.update_phase(0, Some(true)), Release);
-    assert_eq!(update.update_phase(6000, Some(true)), Release);
     assert_eq!(update.update_phase(6010, Some(false)), Release);
     assert_eq!(update.update_phase(6039, Some(false)), Release);
     assert_eq!(update.update_phase(6040, Some(false)), Ready);
     assert_eq!(update.update_phase(6050, Some(true)), Holding);
-    assert_eq!(update.update_phase(11049, Some(true)), Holding);
-    assert_eq!(update.update_phase(11050, Some(true)), Approved);
-    assert_ne!(update.update_phase(11051, Some(true)), Approved);
-
-    let mut retry = Gesture::default();
-    assert_eq!(retry.update_phase(0, Some(false)), Release);
-    assert_eq!(retry.update_phase(30, Some(false)), Ready);
-    assert_eq!(retry.update_phase(100, Some(true)), Holding);
-    assert_eq!(retry.update_phase(5099, Some(false)), Release);
-    assert_eq!(retry.update_phase(5129, Some(false)), Ready);
-    assert_eq!(retry.update_phase(5130, Some(true)), Holding);
-    assert_eq!(retry.update_phase(10129, Some(true)), Holding);
-    assert_eq!(retry.update_phase(10130, Some(true)), Approved);
-    println!("Update release guard, first hold, interruption and one-shot approval passed");
-
-    let mut g = Gesture::default();
-    assert!(!g.sample(0, Some(true), 5000));
-    assert!(!g.sample(8000, Some(true), 5000));
-    assert!(!g.sample(8100, Some(false), 5000));
-    assert!(!g.sample(8130, Some(false), 5000));
-    assert!(!g.sample(8140, Some(true), 5000));
-    assert!(!g.sample(13139, Some(true), 5000));
-    assert!(g.sample(13140, Some(true), 5000));
-    assert!(!g.sample(13141, Some(true), 5000));
-    println!("Rev3 lock gate and fresh long press passed");
+    assert_eq!(update.update_phase(11050, Some(true)), Release);
+    assert_eq!(update.update_phase(11060, Some(false)), Release);
+    assert_eq!(update.update_phase(11090, Some(false)), Ready);
+    assert_eq!(update.update_phase(11100, Some(true)), Holding);
+    assert_eq!(update.update_phase(11110, Some(false)), Release);
+    assert_eq!(update.update_phase(11140, Some(false)), Ready);
+    for t in (11150..16150).step_by(10) {
+        assert_eq!(update.update_phase(t, Some(true)), Holding);
+    }
+    assert_eq!(update.update_phase(16149, Some(true)), Holding);
+    assert_eq!(update.update_phase(16150, Some(true)), Approved);
+    assert_eq!(update.update_phase(16151, Some(true)), Release);
+    println!("Rev3 lock gate, fresh release, gaps, interruptions and one-shot approval passed");
     let factory = std::fs::read("target/test-data/test-factory.bin").unwrap();
     program(0, &factory);
     let (s, old, trial) = install(state(), false);
@@ -254,6 +307,40 @@ fn main() {
     assert_eq!(install(state(), false).1, old);
     let mut t = Transfer::new(id, old);
     assert!(t.push(&packet(4, &[0; 4])).is_none());
+    assert!(t.push(&packet(0, &[])).is_none());
+    assert!(t.push(&packet(0, &[1; 3])).is_none());
+    let mut oversize = packet(0, &[0; 56]);
+    oversize[1] = 57;
+    assert!(t.push(&oversize).is_none());
+    // Ending exactly at a boundary must leave the following page untouched.
+    let mut aligned = Transfer::new(id, old);
+    for part in next[..PAGE].chunks(HEADER) {
+        for b in part.chunks(56) {
+            assert_eq!(aligned.push(&packet(aligned.next, b)), Some(false));
+        }
+    }
+    let addr = SLOT_B + PAGE;
+    let count = erases(addr, addr + PAGE);
+    assert!(aligned.push(&packet(PAGE, &[])).is_none());
+    assert_eq!(
+        aligned.push(&packet(PAGE, &next[PAGE..PAGE + 4])),
+        Some(false)
+    );
+    assert_eq!(erases(addr, addr + PAGE), count + 1);
+    // A single report straddling the boundary must erase the next page once.
+    let mut crossing = Transfer::new(id, old);
+    for part in [&next[..HEADER], &next[HEADER..PAGE - 4]] {
+        for b in part.chunks(56) {
+            assert_eq!(crossing.push(&packet(crossing.next, b)), Some(false));
+        }
+    }
+    assert_eq!(erases(addr, addr + PAGE), count + 1);
+    assert_eq!(
+        crossing.push(&packet(PAGE - 4, &next[PAGE - 4..PAGE + 4])),
+        Some(false)
+    );
+    assert_eq!(erases(addr, addr + PAGE), count + 2);
+    assert_eq!(bytes(addr - 4, 8), &next[PAGE - 4..PAGE + 4]);
     assert!(upload(&next, id).unwrap());
     // Complete but uncommitted download must not become executable.
     assert_eq!(install(state(), false).1, old);
@@ -301,7 +388,10 @@ fn main() {
         let (confirmed, active, trial) = install(state(), true);
         assert!(!trial);
         assert_eq!(confirmed.old, digest);
-        assert_eq!((active.slot, active.release, active.security), (slot, 8, 2));
+        assert_eq!(
+            (active.slot, rd(active.slot + 8), active.security),
+            (slot, 8, 2)
+        );
     }
     println!("Same-version reinstall B -> A -> B and failed trial recovery passed");
     let s = state();
@@ -312,79 +402,13 @@ fn main() {
     let (s, current, trial) = install(state(), true);
     assert!(!trial);
     assert_eq!(current.slot, SLOT_A);
-    assert_eq!((current.release, current.security), (1, 2));
+    assert_eq!((rd(current.slot + 8), current.security), (1, 2));
     let spare = if s.addr == STATE { STATE + PAGE } else { STATE };
     program(spare, &[11; 104]);
     assert_eq!(state().seq, s.seq);
     println!(
         "A -> B -> A, slot binding, HID order, trial rollback, corruption and version rules passed"
     );
-    assert_eq!(
-        (STORAGE, BANK_LEN, BANK_B, FLASH_END),
-        (0xa0000, 192 * 1024, 0xd0000, 0x100000)
-    );
-    assert!(
-        bytes(STORAGE, FLASH_END - STORAGE)
-            .iter()
-            .all(|b| *b == 255)
-    );
-    program(STORAGE + 4, &1u32.to_le_bytes());
-    program(STORAGE, &KV_MAGIC.to_le_bytes());
-    let mut s = store::Store::open(zeroize::Zeroizing::new([7; 32]), [1; 16]);
-    // 191 x 1024 + 1016 + 8 bytes fill a bank exactly.
-    for i in 0..191 {
-        s.insert(1700 + i, &[i as u8; 972]).unwrap()
-    }
-    s.insert(1891, &[191; 964]).unwrap();
-    assert_eq!(rd(BANK_B - 4), 0);
-    assert!(s.insert(4, b"overflow").is_err());
-    s.insert(1891, &[192; 964]).unwrap();
-    assert_eq!(rd(FLASH_END - 4), 0);
-    drop(s);
-    let mut s = store::Store::open(zeroize::Zeroizing::new([7; 32]), [5; 16]);
-    for i in 0..191 {
-        assert_eq!(s.find(1700 + i).unwrap().unwrap(), vec![i as u8; 972])
-    }
-    assert_eq!(s.find(1891).unwrap().unwrap(), vec![192; 964]);
-    for i in 1700..1892 {
-        s.remove(i).unwrap()
-    }
-    println!("192 records, two 192 KiB banks: last word, overflow, compaction and restart passed");
-    s.insert(1, &[]).unwrap();
-    s.insert(2, b"secret").unwrap();
-    for i in 0..400 {
-        s.insert(3, &[i as u8; 500]).unwrap()
-    }
-    assert!(
-        !bytes(STORAGE, 2 * BANK_LEN)
-            .windows(6)
-            .any(|v| v == b"secret")
-    );
-
-    s.remove(2).unwrap();
-    drop(s);
-    let s = store::Store::open(zeroize::Zeroizing::new([7; 32]), [2; 16]);
-    assert_eq!(s.find(1).unwrap(), Some(vec![]));
-    assert_eq!(s.find(2).unwrap(), None);
-    assert_eq!(s.find(3).unwrap(), Some(vec![143; 500]));
-    println!("Store compaction, empty values, deletion and restart passed");
-    drop(s);
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    assert!(
-        std::panic::catch_unwind(|| store::Store::open(zeroize::Zeroizing::new([8; 32]), [3; 16]))
-            .is_err()
-    );
-    let base = if rd(STORAGE + 4) > rd(BANK_B + 4) {
-        STORAGE
-    } else {
-        BANK_B
-    };
-    flash::flip(base + 8 + 32);
-    assert!(
-        std::panic::catch_unwind(|| store::Store::open(zeroize::Zeroizing::new([7; 32]), [4; 16]))
-            .is_err()
-    );
-    std::panic::set_hook(hook);
-    println!("Encrypted storage: plaintext absence, wrong key and tag tamper rejection passed");
+    test_provisioning();
+    test_storage_faults();
 }

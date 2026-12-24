@@ -37,6 +37,10 @@ The first build may download dependencies. For a fully cached workspace, set `ex
 
 The host suite runs the release command with both a key name and a public key file. Each run must use one agent connection and issue exactly one signing request for the 136-byte manifest. Tests compare the two slot signatures, check that the bundle carries only one header and verify that each USB image contains exactly 512 bytes plus its own aligned payload. The simulator rejects a modified digest for either slot before erasing the destination.
 
+[Flash fault tests](../tests/sim/src/faults.rs) replay each byte prefix of root provisioning and interrupt individual flash operations during PIN updates, deletion and page recycling in both hot maps. They check independent pools, tag damage, read-only trials and deletion when full. Set `NRFKEY_STRESS=1` when running the suite for 100,000 counter updates plus 20,000 PIN changes. The simulator counts page erases and compares the entire cold region byte for byte. It does not model electrical brownouts, erase timing or physical RAM retention. Verify those separately on a disposable board.
+
+The host suite checks file size before and during reads, replacement devices with matching and mismatched release keys, missing receipts and malformed replies.
+
 The simulated updater reads the release key over HID for both slot directions. A malformed point or a different valid key must stop the update before the touch request.
 
 The test build writes fixtures under `target/test-data/`. Never deploy those images. The storage stress test uses 192 synthetic records. Real credential capacity depends on record size.

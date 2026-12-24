@@ -47,6 +47,7 @@ uv run tools/device.py update "$bundle"
 
 4. Compare the displayed SHA-256 fingerprint with the trusted release fingerprint. Check the target slot and version printed by the CLI. Keep your finger off the sensor until the LED flashes purple. Amber means you need to release first. Press once and keep holding while the LED is solid purple. After 5 continuous seconds the LED turns green for about 1.2 seconds. **Release as soon as you see green or the CLI prints `Release now`.** No second press is required. Stop if the LED flashes red.
 5. Keep the key connected. It switches from FIDO HID to a dedicated USB update receiver, verifies the image and starts a trial. The CLI polls for confirmation for about 90 seconds after transfer.
+   The CLI prints `Confirmed` only after matching status, the original release key and a one-time receipt. If either firmware lacks receipt support or power was lost, the CLI exits with an unconfirmed result even if the change succeeded. Verify the physical device and its status before retrying.
 6. Run `status` again. Expect the opposite slot, the requested version pair and unchanged lock configuration.
 
 ## Recover from an interruption

@@ -5,6 +5,7 @@ use embassy_time::{Duration, Instant, with_timeout};
 
 include!("install.rs");
 include!("transfer.rs");
+include!("provision.rs");
 include!("secret.rs");
 
 fn acl(i: usize, start: usize, end: usize, perm: u32) {
@@ -91,10 +92,7 @@ fn main() -> ! {
 
     if !trial && code == UPDATE {
         let mut id = [0; 48];
-        for (i, c) in id.chunks_exact_mut(4).enumerate() {
-            c.copy_from_slice(&rd(MAIL + 4 * i).to_le_bytes());
-            wr(MAIL + 4 * i, 0)
-        }
+        take_mail(&mut id);
         acl(3, ROOT, STATE, 6);
         dfu(s, current, id)
     }

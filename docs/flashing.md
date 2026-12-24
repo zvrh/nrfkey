@@ -16,7 +16,7 @@ probe-rs read --chip nRF52840_xxAA b32 0x10001200 3
 
 The first read returns FICR PART and VARIANT. Expect PART 0x00052840. The second returns PSELRESET[0], PSELRESET[1] and APPROTECT. Erased entries read 0xFFFFFFFF. If debug reads fail, check the wiring and [debug protection](security.md) before proceeding.
 
-The root page and credential banks must be blank for initial provisioning. See the [flash map](architecture.md). A previously used board may contain data outside the factory image.
+The root page and credential pools must be blank for initial provisioning. See the [flash map](architecture.md). A previously used board may contain data outside the factory image.
 
 > **Data loss**
 >

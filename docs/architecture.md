@@ -14,13 +14,14 @@ All addresses are hexadecimal. End addresses are exclusive. See the [shared layo
 | 0x1D000 | 0x1E000 | 4 | Device root secret |
 | 0x1E000 | 0x20000 | 8 | Two boot state pages |
 | 0x20000 | 0x60000 | 256 | Slot A, vector table at 0x20200 |
-| 0x60000 | 0xA0000 | 256 | Slot B, vector table at 0x60200 |
-| 0xA0000 | 0xD0000 | 192 | Credential bank A |
-| 0xD0000 | 0x100000 | 192 | Credential bank B |
+| 0x60000 | 0xA0000 | 0xEC000 | 304 | Cold records, 76 pages |
+| 0xEC000 | 0xF0000 | 16 | Cold commit journal, 4 pages |
+| 0xF0000 | 0xF4000 | 16 | Hot records, 4 pages |
+| 0xF4000 | 0x100000 | 48 | Hot commit journal, 12 pages |
 
 Each application reserves 512 bytes for its signed header. The last 256 bytes of RAM are reserved for boot handoff. The application clears the derived key from the mailbox as it reads it.
 
-The [credential store](../src/app/store.rs) appends authenticated records to one bank. During compaction it copies live records to the other bank and commits the new generation last. Both banks together occupy 384 KiB. Live data must fit in a single bank with its headers, tags and alignment padding.
+The [credential store](../src/app/store.rs) uses four independent sequential-storage maps. The global signature counter and failed PIN count use the hot pool. All other keys use the cold pool. Each pool has a separate encrypted journal to check the latest record set after a reset. See [record layout and recovery](credential-storage.md#flash-record-layout) and the [flash diagrams in Chinese](flash-layout.zh-CN.md).
 
 ## Boot decisions
 
@@ -32,7 +33,7 @@ The [installer](../src/boot/install.rs) selects the newest committed snapshot wi
 | PENDING | Recheck the candidate and version policy. Save TESTING before transferring control |
 | TESTING | Accept the candidate only after an explicit confirmation reset. Otherwise restore the previous confirmed image |
 
-During a trial the credential banks are read-only. The bootloader arms a 60-second watchdog before jumping to the candidate. The touch self-test waits up to one second for a valid scan. If it times out, the candidate reboots without confirming. After initialization and successful self-tests the candidate resets to confirm. Recovery requires the recorded confirmed image to remain valid. A larger release number alone never selects a slot.
+During a trial the credential pools are read-only. The bootloader arms a 60-second watchdog before jumping to the candidate. The touch self-test waits up to one second for a valid scan. If it times out, the candidate reboots without confirming. After initialization and successful self-tests the candidate resets to confirm. Recovery requires the recorded confirmed image to remain valid. A larger release number alone never selects a slot.
 
 ## Shared release manifest
 
@@ -70,8 +71,13 @@ The normal application uses USB ID `CAFE:5284`. The [management client](../tools
 | --- | --- |
 | `43 00` | Return a success byte and a 10-byte little-endian status record. Format `<IIBB` contains release, security, lock configuration and slot (0 for A, 1 for B) |
 | `43 01` | Read the firmware verification key without a touch. The success byte is followed by a 97-byte uncompressed SEC1 P-384 point (0x04, X, Y) |
+| `43 03` + 16 bytes | Match and consume the maintenance receipt after restart |
 | `43 10` + 48 bytes | Request an update bound to the SHA-384 digest of the selected image header. After a hold, pass the digest in reserved RAM and reset into the receiver |
 | `43 11 53 57 44` | Request debug protection subject to hardware checks and a separate hold gesture |
+
+Update and lock authorizations that trigger a reset return a success byte followed by 16 random bytes. The receipt stays in reserved RAM at offset 64 through software resets and is cleared on a match or a non-software startup. It detects accidental replacement even when two boards share a release key. A malicious USB device could fabricate responses. No persistent device identifier is published.
+
+A polling gap over 30 ms, a stale scan or multiple sensor transitions between polls invalidates the gesture. Release the sensor before a new hold.
 
 While waiting for update authorization, the application sends CTAPHID keepalives about every 100 ms and on phase changes. UPNEEDED indicates a fresh press is needed. PROCESSING indicates an active hold. Only the final success response confirms authorization. Requests from other channels receive a busy response. Cancellation or reinitialization on the requesting channel aborts the hold.
 
