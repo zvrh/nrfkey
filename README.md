@@ -80,6 +80,7 @@ The same command can reinstall the current release. Check that the active slot c
 | Provision a blank board with an SWD probe | [First flash and troubleshooting](docs/flashing.md) |
 | Update an existing key without replacing its bootloader | [USB updates and recovery](docs/upgrade.md) |
 | Evaluate deployment risks and debug protection | [Security model](docs/security.md) |
+| Trace a passkey from registration to flash and back | [Credential storage and encryption](docs/credential-storage.md) |
 
 After provisioning, connect the board's native USB port. In a WebAuthn-enabled site, choose the security key option. Release the sensor, then touch it when the LED flashes blue or yellow. Check the result in the browser.
 

@@ -31,6 +31,8 @@ A leaked signing key allows an attacker to sign malicious updates. Losing the si
 
 **Credential storage.** The [store](../src/app/store.rs) uses XChaCha20-Poly1305 with a random 16-byte startup prefix and a counter for nonces. Associated data binds the bank generation, address, record key and length. Metadata and old records can remain visible. Encryption does not prevent replay of a complete flash snapshot or protect keys from malicious trusted firmware. A FIDO reset does not guarantee physical removal of old records.
 
+See [Credential storage and encryption](credential-storage.md) for key derivation, diagrams of both credential types, the flash record layout and the consequences of key exposure.
+
 ## Debug protection
 
 The firmware allows normal operation on earlier silicon but permits SWD locking only on supported nRF52840 Revision 3 variants. Both application and bootloader check PART 0x52840 and VARIANT AAF0 through AAF9. Earlier silicon has documented physical attack risks. Consult the [Nordic revision table](https://docs.nordicsemi.com/r/bundle/comp_matrix_nrf52840/page/comp/nrf52840/nrf52840_ic_revision_overview.html) and [IN-141](https://docs-be.nordicsemi.com/bundle/IN/raw/resource/enus/in_141_v1.1.pdf).
