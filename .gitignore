@@ -1,0 +1,14 @@
+/target/
+/tests/sim/target/
+/third_party/OpenSK/
+/.venv/
+/keys/
+/dist/
+*.log
+*.pem
+*.key
+*.pub
+__pycache__/
+/.local/
+/.idea/
+uv.lock
