@@ -1,5 +1,6 @@
 """Offline tests. Test signatures must never use a deployed trust root."""
 
+import tomllib
 from contextlib import chdir, closing, redirect_stdout
 from hashlib import sha384
 from io import StringIO
@@ -58,6 +59,15 @@ class AgentSocket:
 
 
 if __name__ == "__main__":
+    # Keep the simulator on the exact OpenSK source used by the firmware.
+    firmware, simulator = (
+        tomllib.loads(path.read_text(encoding="utf-8"))["dependencies"]["opensk"]
+        for path in (Path("Cargo.toml"), Path("tests/sim/Cargo.toml"))
+    )
+    assert firmware["git"] == simulator["git"]
+    assert firmware["rev"] == simulator["rev"]
+    assert len(firmware["rev"]) == 40 and len(bytes.fromhex(firmware["rev"])) == 20
+
     key = ECDSAKey.generate(curve=ec.SECP384R1())
     pub = public_point(f"{key.get_name()} {key.get_base64()}".encode())
     lookup = AgentSocket(key)

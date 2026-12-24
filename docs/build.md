@@ -11,7 +11,18 @@ uv run scripts/setup.py
 uv run scripts/test.py
 ~~~
 
-uv manages the Python environment from [pyproject.toml](../pyproject.toml) and creates a local `uv.lock` on first use. [Setup](../scripts/setup.py) checks out the [pinned OpenSK revision](../third_party/opensk.rev), adds the Cortex-M target and LLVM tools, and installs cargo-binutils if needed. Initial setup needs network access. If the revision check fails, inspect the checkout with `git -C third_party/OpenSK status` and preserve local changes before switching commits.
+uv manages the Python environment from [pyproject.toml](../pyproject.toml) and creates a local `uv.lock` on first use. [Setup](../scripts/setup.py) adds the Cortex-M target and LLVM tools and installs cargo-binutils if needed.
+
+Cargo fetches [Google OpenSK](https://github.com/google/OpenSK) directly on the first build or test run. The [firmware](../Cargo.toml) and [simulator](../tests/sim/Cargo.toml) pin the same Git commit. Cargo caches the checkout and its upstream submodules outside the source tree by default. Initial setup and the first build require network access. To prepare both Rust dependency sets for offline use, run the following commands while connected.
+
+~~~bash
+cargo fetch --locked
+cargo fetch --locked --manifest-path tests/sim/Cargo.toml
+~~~
+
+Cargo recursively checks out upstream submodules, including Wasefire and its dependencies. The first download can be large even though the firmware does not build Wasefire. On Windows, if Git reports `path too long`, enable long paths in your user Git configuration with `git config --global core.longpaths true` and retry the fetch. This setting applies to all repositories for that user.
+
+When updating OpenSK, set both `rev` entries to the same full commit ID, repeat the fetch commands without `--locked` and review both lockfile changes. Run `uv run scripts/test.py` before committing the manifests and lockfiles together.
 
 The build script uses the Cargo `application` profile for both application slots. It optimizes elliptic curve arithmetic for speed while limiting overall image size. The bootloader retains the size-optimized `release` profile. A manual `cargo build --release` of the application will use different optimization settings.
 

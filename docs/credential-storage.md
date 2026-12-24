@@ -77,7 +77,7 @@ flowchart TD
 
 OpenSK uses separate encryption and authentication keys from its master key record. The device rejects invalid authentication codes and mismatched relying party hashes. Flash encryption protects the master keys. The credential ID travels separately, so these operations protect different objects.
 
-For the exact implementation, see the [pinned OpenSK revision](../third_party/opensk.rev) after [setup](build.md). Under `third_party/OpenSK/libraries/opensk/src/`, follow `ctap/mod.rs` for the credential choice, `api/private_key.rs` and `api/crypto/rust_crypto.rs` for key export, and `api/key_store.rs` for credential ID wrapping.
+The [firmware manifest](../Cargo.toml) pins the [OpenSK source](https://github.com/google/OpenSK/tree/ad8d921b0685a7d640f1fe5cd96297084673cde5/libraries/opensk/src). Follow `ctap/mod.rs` for the credential choice, `api/private_key.rs` and `api/crypto/rust_crypto.rs` for key export, and `api/key_store.rs` for credential ID wrapping.
 
 ## Flash record layout
 

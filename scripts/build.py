@@ -6,7 +6,7 @@ import sys
 from contextlib import closing, nullcontext
 from pathlib import Path
 from shutil import copyfile
-from subprocess import check_output, run
+from subprocess import run
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,13 +23,6 @@ IMAGES = {
 
 
 def compile_images(work, pub):
-    checkout = Path("third_party/OpenSK")
-    if not (checkout / ".git").exists():
-        raise SystemExit("Run uv run scripts/setup.py first.")
-    head = check_output(["git", "-C", checkout, "rev-parse", "HEAD"], text=True)
-    if head.strip() != Path("third_party/opensk.rev").read_text().strip():
-        raise SystemExit("Unexpected OpenSK revision.")
-
     work.mkdir(parents=True, exist_ok=True)
     (work / "dev.pub").write_bytes(fw.public_text(pub))
     env = dict(os.environ, NRFKEY_PUBLIC_HEX=pub.hex())

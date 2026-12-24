@@ -9,4 +9,9 @@ chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["
 zeroize = { version = "1.8", default-features = false }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 sha2 = { version = "0.11", default-features = false }
-opensk = { path = "../../third_party/OpenSK/libraries/opensk", default-features = false, features = ["software_crypto", "es384", "std"] }
+
+[dependencies.opensk]
+git = "https://github.com/google/OpenSK.git"
+rev = "ad8d921b0685a7d640f1fe5cd96297084673cde5"
+default-features = false
+features = ["software_crypto", "es384", "std"]

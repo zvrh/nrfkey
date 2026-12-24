@@ -1003,6 +1003,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 [[package]]
 name = "opensk"
 version = "0.1.0"
+source = "git+https://github.com/google/OpenSK.git?rev=ad8d921b0685a7d640f1fe5cd96297084673cde5#ad8d921b0685a7d640f1fe5cd96297084673cde5"
 dependencies = [
  "aes",
  "arrayref",
@@ -1306,6 +1307,7 @@ dependencies = [
 [[package]]
 name = "sk-cbor"
 version = "0.2.0"
+source = "git+https://github.com/google/OpenSK.git?rev=ad8d921b0685a7d640f1fe5cd96297084673cde5#ad8d921b0685a7d640f1fe5cd96297084673cde5"
 
 [[package]]
 name = "smallvec"

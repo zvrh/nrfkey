@@ -1,6 +1,5 @@
 /target/
 /tests/sim/target/
-/third_party/OpenSK/
 /.venv/
 /keys/
 /dist/

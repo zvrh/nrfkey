@@ -16,11 +16,11 @@ Run these commands from the repository root in Bash on Linux or Git Bash on Wind
 
 ### Set up the build environment
 
-Install the [prerequisites](docs/build.md#prepare-the-toolchain), then fetch OpenSK and prepare the Rust toolchain. The optional test build needs no hardware or signing key.
+Install the [prerequisites](docs/build.md#prepare-the-toolchain) and prepare the Rust toolchain. Cargo fetches the pinned Google OpenSK revision on the first build or test run. The optional tests need no hardware or signing key.
 
 ~~~bash
 uv run scripts/setup.py
-uv run scripts/test.py  # Optional offline checks
+uv run scripts/test.py  # Optional checks
 ~~~
 
 ### Build and sign
