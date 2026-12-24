@@ -1,6 +1,6 @@
 use crate::flash::{rd, wr};
 #[cfg(not(feature = "boot"))]
-use embassy_nrf::gpio::{Input, Level, Pull};
+mod touch;
 use embassy_nrf::{
     bind_interrupts,
     config::Reg0Voltage,
@@ -9,6 +9,8 @@ use embassy_nrf::{
     usb::{self, vbus_detect::HardwareVbusDetect},
 };
 use embassy_usb::class::hid::*;
+#[cfg(not(feature = "boot"))]
+pub use touch::TouchSensor;
 
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<peripherals::USBD>;
@@ -89,9 +91,7 @@ pub fn usb(dev: embassy_nrf::Peri<'static, peripherals::USBD>) -> Hid {
         },
     );
 
-    interrupt::EGU0_SWI0.set_priority(interrupt::Priority::P3);
-    EXEC.start(interrupt::EGU0_SWI0)
-        .spawn(run(Control(b.build())).unwrap());
+    EXEC.spawner().spawn(run(Control(b.build())).unwrap());
     h
 }
 
@@ -167,7 +167,10 @@ pub fn init() -> embassy_nrf::Peripherals {
     } else {
         embassy_nrf::config::Debug::NotConfigured
     };
-    embassy_nrf::init(c)
+    let p = embassy_nrf::init(c);
+    interrupt::EGU0_SWI0.set_priority(interrupt::Priority::P3);
+    EXEC.start(interrupt::EGU0_SWI0);
+    p
 }
 
 fn high_voltage_mode() -> bool {
@@ -175,32 +178,8 @@ fn high_voltage_mode() -> bool {
 }
 
 #[cfg(not(feature = "boot"))]
-fn io_config_ready() -> bool {
-    // Embassy cannot restore cleared UICR bits without an erase. Check before accepting touch.
-    let reset_disconnected = (0..2).all(|i| {
-        pac::UICR.pselreset(i).read().connect() == pac::shared::vals::Connect::Disconnected
-    });
-    let voltage_ok =
-        !high_voltage_mode() || pac::UICR.regout0().read().vout() == pac::uicr::vals::Vout::_3v3;
-    reset_disconnected && voltage_ok
-}
-
-#[cfg(not(feature = "boot"))]
-pub struct TouchButton(Input<'static>);
-
-#[cfg(not(feature = "boot"))]
-impl TouchButton {
-    // Bias the idle line opposite the level asserted by the touch module.
-    const PRESSED: Level = Level::Low;
-
-    pub fn is_pressed(&self) -> bool {
-        self.0.get_level() == Self::PRESSED
-    }
-}
-
-#[cfg(not(feature = "boot"))]
 pub struct AppHardware {
-    pub touch: Option<TouchButton>,
+    pub touch: Option<TouchSensor>,
     pub rng: embassy_nrf::Peri<'static, peripherals::RNG>,
     pub usbd: embassy_nrf::Peri<'static, peripherals::USBD>,
     pub watchdog: embassy_nrf::wdt::WatchdogHandle,
@@ -210,12 +189,19 @@ pub struct AppHardware {
 pub fn init_app() -> AppHardware {
     let p = init();
     let watchdog = watchdog(p.WDT);
-    let touch = io_config_ready().then(|| {
-        let pull = match TouchButton::PRESSED {
-            Level::Low => Pull::Up,
-            Level::High => Pull::Down,
-        };
-        TouchButton(Input::new(p.P0_18, pull))
+    let voltage_ok =
+        !high_voltage_mode() || pac::UICR.regout0().read().vout() == pac::uicr::vals::Vout::_3v3;
+    let touch = voltage_ok.then(|| {
+        touch::start(touch::Hardware {
+            drive: p.P0_31,
+            sense: p.P0_30,
+            timer: p.TIMER2,
+            output: p.GPIOTE_CH0,
+            input: p.GPIOTE_CH1,
+            rise: p.PPI_CH0,
+            capture: p.PPI_CH1,
+            fall: p.PPI_CH2,
+        })
     });
     AppHardware {
         touch,

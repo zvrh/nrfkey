@@ -8,7 +8,8 @@ Use an nRF52840 board with a 32 MHz crystal, native USB data connection and SWD 
 | --- | --- |
 | Native USB | Connect VBUS, D+, D- and ground according to the board design. A probe's USB port serves the debugger |
 | P0.05 | Connect to DIN on one WS2812 RGB LED. Share ground and check the input threshold against the supply voltage |
-| P0.18 | Active-low input with an internal pull-up. Connect a momentary button to GND or use a compatible active-low touch output |
+| P0.31 | Capacitive drive output, low at rest |
+| P0.30 | Capacitive sense input, rising edge capture without an internal pull |
 | SWD | Connect SWDIO, SWDCLK, ground and target voltage reference. Leave the reset lead disconnected |
 
 ## GPIO supply and reset pin
@@ -20,11 +21,17 @@ Check the board schematic and confirm that all loads on VDD tolerate 3.3 V befor
 | High voltage (VDDH) | [Board initialization](../src/board.rs) requests 3.3 V through UICR.REGOUT0. Supply at least 3.6 V at VDDH to allow for the required 0.3 V drop |
 | Normal voltage (VDD) | The external supply sets the GPIO voltage. Supply 3.3 V at VDD for 3.3 V logic. Firmware leaves REGOUT0 untouched |
 
-The [Embassy configuration](../Cargo.toml) enables `reset-pin-as-gpio`. Both UICR.PSELRESET mappings must be disconnected so P0.18 can operate as a digital input with a pull-up (high when released, low when pressed). Hardware reset through P0.18 is unavailable. A bare touch electrode requires external sensing circuitry.
+Embassy may reset the MCU once after programming UICR. Firmware never erases UICR automatically. If the high-voltage regulator setting is incompatible, the application refuses touch input. See [register checks](flashing.md) and Nordic's [power supply specification](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/power.html), [UICR reference](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/uicr.html) and [pin assignments](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/pin.html).
 
-Embassy may reset the MCU once after programming UICR. Firmware never erases UICR automatically. If an incompatible setting persists, the application refuses touch input. See [register checks](flashing.md) and Nordic's [power supply specification](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/power.html), [UICR reference](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/uicr.html) and [pin assignments](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/pin.html).
+## Capacitive sensing
 
-The [board driver](../src/board.rs) selects the touch pin in `init_app()`. Set `TouchButton::PRESSED` to `Level::Low` for active-low hardware or `Level::High` for active-high hardware. The driver selects the opposite pull direction automatically. All user presence and maintenance operations use `is_pressed()`.
+Connect the electrode to the sense node and drive it through a resistor from P0.31. Choose the resistance for the electrode capacitance so both idle and touched rising edges fall inside the 200 us pulse. The first valid scan sets a provisional baseline. If you plug in the key while touching the electrode, release it briefly and touch again when prompted.
+
+The [sampler](../src/board/touch.rs) runs in the application alongside USB. TIMER2 runs at 16 MHz. GPIOTE channels 0 and 1 and PPI channels 0 through 2 drive P0.31 high at 200 us, capture the P0.30 rising edge and drive P0.31 low at 400 us. The driver reads the capture after 500 us and waits another millisecond before repeating.
+
+The [filter](../src/board/touch/filter.rs) takes the median of at least five valid captures per nine attempts. The idle baseline tracks small decreases at 1/8 of the error per scan and increases at 1/64. It freezes during detected contact. A drop of at least half the touch threshold suspends authorization. Five consecutive stable lower scans establish a new baseline from their median. The sensor keeps sampling at normal speed during calibration. A fresh 30 ms release is required before a new touch can count. Touch requires a delay increase of at least 12 ticks or one eighth of the baseline, whichever is greater. Release uses half that threshold.
+
+An invalid scan cancels a hold and triggers a retry after 100 ms. Readings expire after 30 ms. Release the electrode and wait for a fresh prompt before trying again.
 
 ## LED signals
 
@@ -42,7 +49,7 @@ The [board driver](../src/board.rs) selects the touch pin in `init_app()`. Set `
 | Fast red flashes | Debug lock request. Read the [lock procedure](security.md) before holding for 8 seconds |
 | Pulsing purple, then white | Update transfer and verification. Keep the device connected |
 | Brief red | Operation failed |
-| Slow red flashes | Check the P0.18 reset mappings and high-voltage regulator setting |
+| Slow red flashes | Check the drive and sense signals and the high-voltage regulator setting |
 
 A fresh touch requires 30 ms of stable release followed by 30 ms of contact. Standard prompts start lit and alternate 450 ms on with 250 ms off. Maintenance requests expire after 20 seconds. Releasing early restarts the hold timer. Ignore unexpected maintenance prompts and let them expire.
 

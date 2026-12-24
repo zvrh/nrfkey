@@ -1,5 +1,8 @@
 extern crate alloc;
 
+#[path = "../../../src/board/touch/filter.rs"]
+mod touch_filter;
+
 #[path = "../../../src/release_key.rs"]
 mod release_key;
 
@@ -69,7 +72,103 @@ fn upload(b: &[u8], id: [u8; 48]) -> Option<bool> {
     t.push(&packet(b.len(), &[]))
 }
 
+fn test_touch() {
+    use touch_filter::{END, Filter, Reading, START};
+    let scan = |delay| [START + delay; 9];
+    for held in [180, 185, 200, 240] {
+        let mut startup = Filter::default();
+        let mut action = Gesture::default();
+        for i in 0..700 {
+            assert!(!action.sample(i * 15, startup.update(scan(held)), 30));
+        }
+        for (i, value) in [160, 159, 161, 160, 160].into_iter().enumerate() {
+            let state = startup.update(scan(value));
+            assert_eq!(state, (i == 4).then_some(false));
+            assert!(!action.sample(10500 + i as u64 * 15, state, 30));
+        }
+        assert!(!action.sample(10575, startup.update(scan(160)), 30));
+        assert!(!action.sample(10590, startup.update(scan(160)), 30));
+        assert!(!action.sample(10605, startup.update(scan(held)), 30));
+        assert!(!action.sample(10620, startup.update(scan(held)), 30));
+        assert!(action.sample(10635, startup.update(scan(held)), 30));
+    }
+
+    let mut interrupted = Filter::default();
+    assert_eq!(interrupted.update(scan(200)), Some(false));
+    for _ in 0..4 {
+        assert_eq!(interrupted.update(scan(160)), None);
+    }
+    assert!(interrupted.settling());
+    assert_eq!(interrupted.update([0; 9]), None);
+    assert!(!interrupted.settling());
+    assert_eq!(interrupted.update(scan(160)), None);
+    assert_eq!(interrupted.update(scan(200)), Some(false));
+    for delay in [120, 160, 120, 160, 120, 160] {
+        assert_eq!(interrupted.update(scan(delay)), None);
+    }
+    assert_eq!(interrupted.update(scan(200)), Some(false));
+    println!("Touch at power-up, stable release, fresh contact and interrupted calibration passed");
+
+    let mut filter = Filter::default();
+    assert_eq!(filter.update([0; 9]), None);
+    assert_eq!(filter.update([END; 9]), None);
+    let mut sparse = [START - 1; 9];
+    sparse[..4].fill(START + 160);
+    assert_eq!(filter.update(sparse), None);
+    sparse[4] = START + 160;
+    assert_eq!(filter.update(sparse), Some(false));
+    let mut noisy = scan(160);
+    noisy[..4].fill(END - 1);
+    assert_eq!(filter.update(noisy), Some(false));
+    assert_eq!(filter.update(scan(179)), Some(false));
+    assert_eq!(filter.update(scan(180)), Some(true));
+    for _ in 0..700 {
+        assert_eq!(filter.update(scan(200)), Some(true));
+    }
+    assert_eq!(filter.update(scan(170)), Some(true));
+    assert_eq!(filter.update(scan(169)), Some(false));
+
+    let mut low = Filter::default();
+    assert_eq!(low.update(scan(40)), Some(false));
+    assert_eq!(low.update(scan(51)), Some(false));
+    assert_eq!(low.update(scan(52)), Some(true));
+
+    let mut drift = Filter::default();
+    assert_eq!(drift.update(scan(160)), Some(false));
+    for _ in 0..256 {
+        assert_eq!(drift.update(scan(175)), Some(false));
+    }
+    assert_eq!(drift.update(scan(185)), Some(false));
+
+    let mut gesture = Gesture::default();
+    assert!(!gesture.sample(0, filter.update(scan(160)), 30));
+    assert!(!gesture.sample(30, filter.update(scan(160)), 30));
+    let last = Reading::new(40, filter.update(scan(200)).unwrap());
+    assert!(!gesture.sample(40, last.at(40), 30));
+    assert_eq!(last.at(69), Some(true));
+    assert_eq!(last.at(70), None);
+    assert!(!gesture.sample(70, last.at(70), 30));
+    assert!(!gesture.sample(110, filter.update(scan(200)), 30));
+    assert!(!gesture.sample(150, filter.update(scan(200)), 30));
+    assert!(!gesture.sample(200, filter.update(scan(160)), 30));
+    assert!(!gesture.sample(230, filter.update(scan(160)), 30));
+    assert!(!gesture.sample(240, filter.update(scan(200)), 30));
+    assert!(gesture.sample(270, filter.update(scan(200)), 30));
+
+    for hold in [5000, 8000] {
+        let mut gesture = Gesture::default();
+        assert!(!gesture.sample(0, filter.update(scan(160)), hold));
+        assert!(!gesture.sample(30, filter.update(scan(160)), hold));
+        assert!(!gesture.sample(40, filter.update(scan(200)), hold));
+        assert!(!gesture.sample(40 + hold, filter.update([0; 9]), hold));
+        assert!(!gesture.sample(140 + hold, filter.update(scan(200)), hold));
+        assert!(!gesture.sample(150 + 2 * hold, filter.update(scan(200)), hold));
+    }
+    println!("Touch capture window, median, drift, hysteresis and invalid scan recovery passed");
+}
+
 fn main() {
+    test_touch();
     assert!(rev3(0x52840, 0x41414630));
     assert!(!rev3(0x52840, 0x41414430));
     assert!(!rev3(0x52832, 0x41414630));
@@ -79,49 +178,49 @@ fn main() {
     for t in [450, 699, 1150] {
         assert_eq!(prompt_color(0x303000, t), 0)
     }
-    // Gesture inputs are logical press states after GPIO polarity conversion.
+    // All three authorization paths require a fresh touch after a stable release.
     for hold in [30, 5000, 8000] {
         let mut gesture = Gesture::default();
-        assert!(!gesture.sample(0, false, hold));
-        assert!(!gesture.sample(9000, false, hold));
-        assert!(!gesture.sample(9010, true, hold));
-        assert!(!gesture.sample(9010 + hold - 1, true, hold));
-        assert!(gesture.sample(9010 + hold, true, hold));
-        assert!(!gesture.sample(9010 + hold + 1, false, hold));
+        assert!(!gesture.sample(0, Some(false), hold));
+        assert!(!gesture.sample(9000, Some(false), hold));
+        assert!(!gesture.sample(9010, Some(true), hold));
+        assert!(!gesture.sample(9010 + hold - 1, Some(true), hold));
+        assert!(gesture.sample(9010 + hold, Some(true), hold));
+        assert!(!gesture.sample(9010 + hold + 1, Some(false), hold));
     }
 
     use UpdatePhase::*;
     let mut update = Gesture::default();
-    assert_eq!(update.update_phase(0, true), Release);
-    assert_eq!(update.update_phase(6000, true), Release);
-    assert_eq!(update.update_phase(6010, false), Release);
-    assert_eq!(update.update_phase(6039, false), Release);
-    assert_eq!(update.update_phase(6040, false), Ready);
-    assert_eq!(update.update_phase(6050, true), Holding);
-    assert_eq!(update.update_phase(11049, true), Holding);
-    assert_eq!(update.update_phase(11050, true), Approved);
-    assert_ne!(update.update_phase(11051, true), Approved);
+    assert_eq!(update.update_phase(0, Some(true)), Release);
+    assert_eq!(update.update_phase(6000, Some(true)), Release);
+    assert_eq!(update.update_phase(6010, Some(false)), Release);
+    assert_eq!(update.update_phase(6039, Some(false)), Release);
+    assert_eq!(update.update_phase(6040, Some(false)), Ready);
+    assert_eq!(update.update_phase(6050, Some(true)), Holding);
+    assert_eq!(update.update_phase(11049, Some(true)), Holding);
+    assert_eq!(update.update_phase(11050, Some(true)), Approved);
+    assert_ne!(update.update_phase(11051, Some(true)), Approved);
 
     let mut retry = Gesture::default();
-    assert_eq!(retry.update_phase(0, false), Release);
-    assert_eq!(retry.update_phase(30, false), Ready);
-    assert_eq!(retry.update_phase(100, true), Holding);
-    assert_eq!(retry.update_phase(5099, false), Release);
-    assert_eq!(retry.update_phase(5129, false), Ready);
-    assert_eq!(retry.update_phase(5130, true), Holding);
-    assert_eq!(retry.update_phase(10129, true), Holding);
-    assert_eq!(retry.update_phase(10130, true), Approved);
+    assert_eq!(retry.update_phase(0, Some(false)), Release);
+    assert_eq!(retry.update_phase(30, Some(false)), Ready);
+    assert_eq!(retry.update_phase(100, Some(true)), Holding);
+    assert_eq!(retry.update_phase(5099, Some(false)), Release);
+    assert_eq!(retry.update_phase(5129, Some(false)), Ready);
+    assert_eq!(retry.update_phase(5130, Some(true)), Holding);
+    assert_eq!(retry.update_phase(10129, Some(true)), Holding);
+    assert_eq!(retry.update_phase(10130, Some(true)), Approved);
     println!("Update release guard, first hold, interruption and one-shot approval passed");
 
     let mut g = Gesture::default();
-    assert!(!g.sample(0, true, 5000));
-    assert!(!g.sample(8000, true, 5000));
-    assert!(!g.sample(8100, false, 5000));
-    assert!(!g.sample(8130, false, 5000));
-    assert!(!g.sample(8140, true, 5000));
-    assert!(!g.sample(13139, true, 5000));
-    assert!(g.sample(13140, true, 5000));
-    assert!(!g.sample(13141, true, 5000));
+    assert!(!g.sample(0, Some(true), 5000));
+    assert!(!g.sample(8000, Some(true), 5000));
+    assert!(!g.sample(8100, Some(false), 5000));
+    assert!(!g.sample(8130, Some(false), 5000));
+    assert!(!g.sample(8140, Some(true), 5000));
+    assert!(!g.sample(13139, Some(true), 5000));
+    assert!(g.sample(13140, Some(true), 5000));
+    assert!(!g.sample(13141, Some(true), 5000));
     println!("Rev3 lock gate and fresh long press passed");
     let factory = std::fs::read("target/test-data/test-factory.bin").unwrap();
     program(0, &factory);

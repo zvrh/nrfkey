@@ -32,7 +32,7 @@ The [installer](../src/boot/install.rs) selects the newest committed snapshot wi
 | PENDING | Recheck the candidate and version policy. Save TESTING before transferring control |
 | TESTING | Accept the candidate only after an explicit confirmation reset. Otherwise restore the previous confirmed image |
 
-During a trial the credential banks are read-only. The bootloader arms a 60-second watchdog before jumping to the candidate. After initialization and self-tests the candidate resets to confirm. Recovery requires the recorded confirmed image to remain valid. A larger release number alone never selects a slot.
+During a trial the credential banks are read-only. The bootloader arms a 60-second watchdog before jumping to the candidate. The touch self-test waits up to one second for a valid scan. If it times out, the candidate reboots without confirming. After initialization and successful self-tests the candidate resets to confirm. Recovery requires the recorded confirmed image to remain valid. A larger release number alone never selects a slot.
 
 ## Shared release manifest
 

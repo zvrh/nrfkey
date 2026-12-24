@@ -38,7 +38,7 @@ Compare the reported slot and version pair with the expected deployment. The [sm
 
 ## Touch and LED checks
 
-Measure P0.18 relative to GND. It should be near VDD when idle and near 0 V throughout a press. Confirm that leaving the button released never approves a request.
+Plug in the key while touching the electrode. Hold through a prompt, release for 200 ms and touch again. Verify that only the second touch authorizes the request. Repeat with a light touch and a firm touch. Check for 200 us high pulses on P0.31. With a low-capacitance probe, verify that P0.30 rises later during touch but still before P0.31 falls. Probe loading can change the delay. Verify that idle and pre-held touches never approve a new prompt. Interrupt the sense signal during a hold and verify that authorization requires a fresh release and a full hold after recovery.
 
 ~~~bash
 uv run -m tests.usb_smoke --selection

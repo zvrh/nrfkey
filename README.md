@@ -1,6 +1,6 @@
 # NRFKey
 
-NRFKey is USB FIDO2 security key firmware for the Nordic nRF52840. It integrates [Google OpenSK](https://github.com/google/OpenSK) with [Embassy](https://embassy.dev/) and uses a touch input and a single RGB LED for user interaction.
+NRFKey is USB FIDO2 security key firmware for the Nordic nRF52840. It integrates [Google OpenSK](https://github.com/google/OpenSK) with [Embassy](https://embassy.dev/) and uses a capacitive touch electrode and a single RGB LED for user interaction. See the [wiring guide](docs/hardware.md) before flashing.
 
 - Authenticate over USB HID with ES256 and ES384 support.
 - Store credentials in encrypted on-device flash.

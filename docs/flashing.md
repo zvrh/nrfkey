@@ -14,7 +14,7 @@ probe-rs read --chip nRF52840_xxAA b32 0x10000100 2
 probe-rs read --chip nRF52840_xxAA b32 0x10001200 3
 ~~~
 
-The first read returns FICR PART and VARIANT. Expect PART 0x00052840. The second returns PSELRESET[0], PSELRESET[1] and APPROTECT. The first two must disconnect reset from P0.18. Erased entries read 0xFFFFFFFF. If debug reads fail, check the wiring and [debug protection](security.md) before proceeding.
+The first read returns FICR PART and VARIANT. Expect PART 0x00052840. The second returns PSELRESET[0], PSELRESET[1] and APPROTECT. Erased entries read 0xFFFFFFFF. If debug reads fail, check the wiring and [debug protection](security.md) before proceeding.
 
 The root page and credential banks must be blank for initial provisioning. See the [flash map](architecture.md). A previously used board may contain data outside the factory image.
 
@@ -51,7 +51,7 @@ probe-rs read --chip nRF52840_xxAA b32 0x10001304 1
 probe-rs read --chip nRF52840_xxAA b32 0x10001200 2
 ~~~
 
-In high-voltage mode (MAINREGSTATUS bit 0 set), the low three bits of REGOUT0 must be 5. In normal mode the external supply determines VDD. Bit 31 must be set in both PSELRESET words. Measure VDD with a meter to confirm the actual voltage.
+In high-voltage mode (MAINREGSTATUS bit 0 set), the low three bits of REGOUT0 must be 5. In normal mode the external supply determines VDD. Measure VDD with a meter to confirm the actual voltage.
 
 ## 3. Verify USB enumeration
 
@@ -71,7 +71,7 @@ Expect USB ID `CAFE:5284`, slot A and the release and security numbers you signe
 | --- | --- |
 | Only the probe appears | Check the native USB data cable, VBUS, D+/D- wiring, supply and 32 MHz crystal |
 | Flash verifies but the key does not enumerate | Check the image origin, boot state and initial storage requirements. Programming a short image leaves later pages untouched |
-| Slow red LED | Check both PSELRESET entries, disconnect the probe reset lead and check REGOUT0 in high-voltage mode |
+| Slow red LED | Check [touch sampling](testing.md) and REGOUT0 in high-voltage mode |
 | The CLI reports access denied | Close other FIDO clients and run the CLI in an elevated terminal. Keep the browser unprivileged |
 | Only CAFE:5285 appears | Allow the update receiver to time out, then query status again |
 | SWD reads fail | Check the voltage reference and lock state. Decline automatic recovery if data must be preserved |

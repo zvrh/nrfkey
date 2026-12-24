@@ -52,7 +52,7 @@ uv run tools/device.py update "$bundle"
 ## Recover from an interruption
 
 - **Release key unavailable.** Check the installed application. For a device with a compatible shared-manifest bootloader but no key query, use its matching management client and trusted public key once to install an application with query support.
-- **Hold interrupted.** A release before approval clears the timer. Wait for flashing purple, then hold again. The entire request expires after 20 seconds. If this repeats without lifting your finger, check that the touch module holds P0.18 low continuously while pressed and returns high when released.
+- **Hold interrupted.** A release before approval clears the timer. Wait for flashing purple, then hold again. The entire request expires after 20 seconds. If this repeats without lifting your finger, check that P0.30 rises within each P0.31 pulse throughout the hold. See [capacitive sensing](hardware.md#capacitive-sensing).
 - **No confirmation yet.** The installed application controls the LED and touch feedback. When installing this behavior for the first time, keep the sensor released briefly after starting the command and hold until the CLI confirms authorization. An older application may only show a brief green pulse.
 - **Authorized but the bootloader did not appear.** Release the sensor. Do not press again. Check USB enumeration, access permissions and the cable, then query status before retrying.
 - **Transfer stopped.** The bootloader exits after 15 seconds of inactivity or 180 seconds total. Wait for normal enumeration and check status. A retry requires a new touch and starts at offset zero.

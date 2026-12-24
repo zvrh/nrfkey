@@ -8,10 +8,14 @@ pub struct Gesture {
 }
 
 impl Gesture {
-    pub fn sample(&mut self, now: u64, pressed: bool, hold: u64) -> bool {
+    pub fn sample(&mut self, now: u64, pressed: Option<bool>, hold: u64) -> bool {
         if self.done {
             return false;
         }
+        let Some(pressed) = pressed else {
+            *self = Self::default();
+            return false;
+        };
         if !pressed {
             if self.held.take().is_some() {
                 self.armed = false
@@ -45,7 +49,7 @@ enum UpdatePhase {
 
 impl Gesture {
     // Do not invite a press until the fresh-release guard is armed.
-    fn update_phase(&mut self, now: u64, pressed: bool) -> UpdatePhase {
+    fn update_phase(&mut self, now: u64, pressed: Option<bool>) -> UpdatePhase {
         if self.sample(now, pressed, 5000) {
             UpdatePhase::Approved
         } else if self.done || !self.armed {

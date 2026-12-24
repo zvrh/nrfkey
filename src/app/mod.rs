@@ -82,6 +82,14 @@ fn main() -> ! {
         );
         let a = ctap.env().rng.blocking_next_u64();
         assert_ne!(a, ctap.env().rng.blocking_next_u64());
+        // A trial without a functioning sensor would leave no way to authorize the next update.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while ctap.env().touch.read().is_none() {
+            if Instant::now() >= deadline {
+                reboot(NORMAL);
+            }
+            embassy_time::block_for(Duration::from_millis(5));
+        }
         reboot(CONFIRM)
     }
 
@@ -108,6 +116,8 @@ fn main() -> ! {
         }
         if ctap.should_wink() {
             blink(0x080008, 250)
+        } else if ctap.env().touch.read().is_none() {
+            blink(RED, 500)
         } else {
             led(0)
         }
@@ -117,7 +127,7 @@ fn main() -> ! {
 struct Device {
     hid: Hid,
     rng: Rng<'static, Blocking>,
-    touch: TouchButton,
+    touch: TouchSensor,
     gesture: Gesture,
     prompt_start: u64,
     color: u32,
@@ -196,7 +206,7 @@ impl UserPresence for Device {
             led(prompt_color(self.color, elapsed));
             if self
                 .gesture
-                .sample(Instant::now().as_millis(), self.touch.is_pressed(), 30)
+                .sample(Instant::now().as_millis(), self.touch.read(), 30)
             {
                 pulse(GREEN, 130);
                 return Ok((Ok(()), RecvStatus::Timeout));
@@ -351,7 +361,7 @@ impl Device {
 
         while !self.is_elapsed(&deadline) {
             let now = Instant::now().as_millis();
-            let pressed = self.touch.is_pressed();
+            let pressed = self.touch.read();
             let phase = action.update_phase(now, pressed);
             if previous != Some(phase) {
                 phase_start = now;
@@ -360,7 +370,7 @@ impl Device {
             }
 
             match phase {
-                UpdatePhase::Release => led(if pressed { 0x082000 } else { 0 }),
+                UpdatePhase::Release => led(if pressed == Some(true) { 0x082000 } else { 0 }),
                 UpdatePhase::Ready => led(if (now - phase_start) % 500 < 300 {
                     PURPLE
                 } else {
@@ -407,7 +417,7 @@ impl Device {
         let deadline = self.make_timer(20000);
         while !self.is_elapsed(&deadline) {
             blink(RED, 90);
-            if action.sample(Instant::now().as_millis(), self.touch.is_pressed(), 8000) {
+            if action.sample(Instant::now().as_millis(), self.touch.read(), 8000) {
                 pulse(GREEN, 150);
                 return true;
             }
