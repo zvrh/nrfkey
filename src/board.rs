@@ -11,6 +11,8 @@ use embassy_nrf::{
 use embassy_usb::class::hid::*;
 #[cfg(not(feature = "boot"))]
 pub use touch::TouchSensor;
+#[cfg(not(feature = "boot"))]
+pub mod ctap_tx;
 
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<peripherals::USBD>;

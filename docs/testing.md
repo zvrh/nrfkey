@@ -2,6 +2,21 @@
 
 [Overview](../README.md) / [Build environment](build.md) / [Hardware](hardware.md)
 
+## Windows login diagnostics
+
+Run the [local WebAuthn test](../tests/windows_assertion.py) from the repository root. Choose the same USB security key for registration and login. Enter a PIN only in the Windows Security dialog if prompted.
+
+~~~bash
+uv run tests/windows_assertion.py --alg ES384
+uv run tests/windows_assertion.py --alg ES256
+~~~
+
+Each run requests a non-discoverable credential for `nrfkey.test` and verifies the assertion locally with Python FIDO2. The test keeps the credential ID in memory and does not contact a website. It can advance the authenticator counter. It does not test an existing passkey or require deleting one.
+
+To exercise PIN verification with a discoverable credential, run `uv run tests/windows_assertion.py --alg ES384 --resident`. This creates a persistent test passkey. Remove only that test entry through credential management when finished.
+
+If Windows returns a signature, the test prints its length before verification. A failure before that line means the test did not reach signature verification. If local verification passes but a website rejects login, compare the site's stored COSE algorithm and curve with the registration output. ES384 uses algorithm -35, curve 2 and 48-byte coordinates. Verify the DER signature using ECDSA with SHA-384 over the exact authenticator data followed by the 32-byte SHA-256 hash of the original client data JSON.
+
 ## Offline checks
 
 Run from the repository root after setting up the toolchain. No device or deployment key is required.
@@ -18,6 +33,7 @@ The first build may download dependencies. For a fully cached workspace, set `ex
 | --- | --- |
 | [Host tests](../tests/test_host.py) | Simulated SSH agent with temporary P-384 keys, wrong identity rejection, bootloader key embedding, image and bundle verification, tamper rejection, lock confirmation option and HID packet boundaries |
 | [Rust simulator](../tests/sim/src/main.rs) | Slot transitions in both directions, missing confirmation, corrupted data, version rules, touch timing, storage compaction and authenticated reads |
+| [Assertion verification](../tests/test_assertions.py) | Python FIDO2 verifies OpenSK self-attestation and login signatures for ES256 and ES384, including PIN protocols 1 and 2 with protected discoverable credentials. The host test uses OpenSK's test environment and does not exercise USB or board flash. |
 
 The host suite runs the release command with both a key name and a public key file. Each run must use one agent connection and issue exactly one signing request for the 136-byte manifest. Tests compare the two slot signatures, check that the bundle carries only one header and verify that each USB image contains exactly 512 bytes plus its own aligned payload. The simulator rejects a modified digest for either slot before erasing the destination.
 

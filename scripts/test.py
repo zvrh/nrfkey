@@ -19,22 +19,21 @@ def main():
     )
     pub = public_point(Path("target/test-data/images/dev.pub").read_bytes())
     env = dict(os.environ, NRFKEY_PUBLIC_HEX=pub.hex())
-    run(
-        [
-            "cargo",
-            "run",
-            "--locked",
-            "--manifest-path",
-            "tests/sim/Cargo.toml",
-            "--target-dir",
-            "target/sim",
-            "--release",
-            "--target",
-            host,
-        ],
-        env=env,
-        check=True,
-    )
+    options = [
+        "--locked",
+        "--manifest-path",
+        "tests/sim/Cargo.toml",
+        "--target-dir",
+        "target/sim",
+        "--release",
+        "--target",
+        host,
+    ]
+    run(["cargo", "run", *options], env=env, check=True)
+    run(["cargo", "build", "--bin", "ctap", *options], check=True)
+    binary = "ctap.exe" if os.name == "nt" else "ctap"
+    path = ROOT / "target" / "sim" / host / "release" / binary
+    run([sys.executable, "-m", "tests.test_assertions", path], check=True)
 
 
 if __name__ == "__main__":

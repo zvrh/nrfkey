@@ -62,7 +62,8 @@ fn main() -> ! {
     let store = Store::open(key, prefix);
 
     let mut ctap = Ctap::new(Device {
-        hid: usb(p.usbd),
+        hid: ctap_tx::start(usb(p.usbd)),
+        processing: None,
         rng,
         touch,
         gesture: Gesture::default(),
@@ -98,7 +99,11 @@ fn main() -> ! {
     loop {
         dog.pet();
         if let Ok(RecvStatus::Received(_)) = ctap.env().recv(&mut buf, 250) {
-            for packet in ctap.process_hid_packet(&buf, Transport::MainHid) {
+            let replies = ctap.process_hid_packet(&buf, Transport::MainHid);
+            if ctap.env().processing.take().is_some() {
+                ctap_tx::idle();
+            }
+            for packet in replies {
                 if ctap.env().send(&packet, UsbEndpoint::MainHid).is_err() {
                     break;
                 }
@@ -125,7 +130,8 @@ fn main() -> ! {
 }
 
 struct Device {
-    hid: Hid,
+    hid: ctap_tx::Reader,
+    processing: Option<[u8; 4]>,
     rng: Rng<'static, Blocking>,
     touch: TouchSensor,
     gesture: Gesture,
@@ -171,9 +177,10 @@ impl Clock for Device {
 
 impl HidConnection for Device {
     fn send(&mut self, b: &[u8; 64], _: UsbEndpoint) -> CtapResult<()> {
-        match block_on(with_timeout(Duration::from_secs(2), self.hid.write(b))) {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(Ctap2StatusCode::CTAP2_ERR_VENDOR_HARDWARE_FAILURE),
+        if ctap_tx::send(*b) {
+            Ok(())
+        } else {
+            Err(Ctap2StatusCode::CTAP2_ERR_VENDOR_HARDWARE_FAILURE)
         }
     }
 
@@ -194,6 +201,8 @@ impl HidConnection for Device {
 
 impl UserPresence for Device {
     fn check_init(&mut self) {
+        // OpenSK sends its own UP_NEEDED reports while waiting for a touch.
+        ctap_tx::idle();
         self.gesture = Gesture::default();
         self.prompt_start = Instant::now().as_millis();
         led(self.color)
@@ -222,6 +231,9 @@ impl UserPresence for Device {
     }
 
     fn check_complete(&mut self) {
+        if let Some(cid) = self.processing {
+            ctap_tx::processing(cid);
+        }
         led(0)
     }
 }
@@ -298,6 +310,9 @@ impl Env for Device {
             YELLOW
         };
         if b.first() != Some(&0x43) {
+            let Channel::MainHid(cid) = channel;
+            self.processing = Some(cid);
+            ctap_tx::processing(cid);
             return None;
         }
 
