@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+import tomllib
 from contextlib import closing, nullcontext
 from pathlib import Path
 from shutil import copyfile
@@ -16,6 +17,7 @@ from tools import fw
 
 TARGET = "thumbv7em-none-eabihf"
 IMAGES = {
+    "stage0": ["--no-default-features", "--features", "stage0"],
     "app": [],
     "app-b": ["--features", "slot-b"],
     "boot": ["--no-default-features", "--features", "boot"],
@@ -27,7 +29,7 @@ def compile_images(work, pub):
     (work / "dev.pub").write_bytes(fw.public_text(pub))
     env = dict(os.environ, NRFKEY_PUBLIC_HEX=pub.hex())
     for name, flags in IMAGES.items():
-        profile = "release" if name == "boot" else "application"
+        profile = {"stage0": "release", "boot": "boot"}.get(name, "application")
         run(
             [
                 "cargo",
@@ -50,7 +52,7 @@ def compile_images(work, pub):
 
     run(["rust-size", *(work / f"{n}.elf" for n in IMAGES)], check=True)
     for name in IMAGES:
-        if pub not in (work / f"{name}.bin").read_bytes():
+        if name != "stage0" and pub not in (work / f"{name}.bin").read_bytes():
             raise RuntimeError(f"{name} does not contain the selected release key")
 
 
@@ -66,28 +68,21 @@ def main():
         help="Exact SSH agent comment from ssh-add -L",
     )
     parser.add_argument(
-        "--compile-only", action="store_true", help="Build without signing (default)"
+        "--compile-only", action="store_true", help="Build without signing"
     )
-    parser.add_argument("--version", type=int, help="Release number")
-    parser.add_argument("--security", type=int, help="Security floor")
     args = parser.parse_args()
-    release = args.version is not None or args.security is not None
-    if release and (
-        args.compile_only
-        or not all(x and 0 < x <= 0xFFFFFFFF for x in (args.version, args.security))
-    ):
-        parser.error(
-            "Use both --version and --security (positive uint32) without --compile-only."
-        )
-
+    release = not args.compile_only
+    package = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf8"))["package"]
+    fw.versions(package)
     public = args.public_key.resolve() if args.public_key else ROOT / "keys/dev.pub"
     os.chdir(ROOT)
     work = Path("target/firmware")
-    if release:
-        name = f"release-{args.version}-{args.security}"
-        out = Path("dist") / name
-        if out.exists():
-            parser.error(f"Release directory already exists: {out}")
+    out = Path("dist")
+    name = "nrfkey-" + package["version"]
+    archive = out / (name + ".zip")
+    factory = out / (name + "-factory.bin")
+    if release and (archive.exists() or factory.exists()):
+        parser.error(f"Release {name} already exists")
     needs_agent = release or args.key_name is not None
     with closing(Agent()) if needs_agent else nullcontext() as agent:
         if args.key_name is not None:
@@ -103,25 +98,21 @@ def main():
         if not release:
             return
 
-        bundle = fw.sign_bundle(
+        bundle, (a, _, boot) = fw.sign_release(
             agent,
             pub,
-            args.version,
-            args.security,
+            package,
             (work / "app.bin").read_bytes(),
             (work / "app-b.bin").read_bytes(),
+            (work / "boot.bin").read_bytes(),
         )
-    a, _ = fw.split_bundle(bundle, pub)
-    factory = fw.factory((work / "boot.bin").read_bytes(), a, pub)
-    out.mkdir(parents=True)
-    (out / "dev.pub").write_bytes(fw.public_text(pub))
-    (out / f"{name}.ab").write_bytes(bundle)
-    (out / "factory.bin").write_bytes(factory)
-    for image in IMAGES:
-        for ext in ("elf", "bin"):
-            filename = f"{image}.{ext}"
-            copyfile(work / filename, out / filename)
-    print(f"Release: {out}")
+    initial = fw.factory((work / "stage0.bin").read_bytes(), boot, a)
+    out.mkdir(exist_ok=True)
+    with archive.open("xb") as f:
+        f.write(bundle)
+    with factory.open("xb") as f:
+        f.write(initial)
+    print(f"Release: {archive}, {factory}")
 
 
 if __name__ == "__main__":

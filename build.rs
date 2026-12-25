@@ -10,8 +10,10 @@ fn main() {
     assert!(!(boot && slot_b));
 
     // Each slot links its vector table immediately after the signed header.
-    let (origin, len) = if boot {
-        (0, ROOT)
+    let (origin, len) = if std::env::var_os("CARGO_FEATURE_STAGE0").is_some() {
+        (0, BOOT)
+    } else if boot {
+        (BOOT + HEADER, REQUEST - BOOT - HEADER)
     } else {
         (
             (if slot_b { SLOT_B } else { SLOT_A }) + HEADER,

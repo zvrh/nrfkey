@@ -4,7 +4,7 @@
 
 ## Prepare the toolchain
 
-Run the examples from the repository root in Bash on Linux or Git Bash on Windows. Install Git, [uv](https://docs.astral.sh/uv/), stable Rust through rustup and an OpenSSH client. Use the MSVC Rust toolchain with Visual Studio C++ Build Tools and a Windows SDK on Windows. On Linux, install a native C compiler, linker and the development headers required by your distribution for HID access.
+Run the examples from the repository root in Bash on Linux or Git Bash on Windows. Install Git, [uv](https://docs.astral.sh/uv/), stable Rust through rustup and an OpenSSH client. Install Node.js 22+ for WebHID tests. Use the MSVC Rust toolchain with Visual Studio C++ Build Tools and a Windows SDK on Windows. On Linux, install a native C compiler, linker and the development headers required by your distribution for HID access.
 
 ~~~bash
 uv run scripts/setup.py
@@ -24,7 +24,7 @@ Cargo recursively checks out upstream submodules, including Wasefire and its dep
 
 When updating OpenSK, set both `rev` entries to the same full commit ID, repeat the fetch commands without `--locked` and review both lockfile changes. Run `uv run scripts/test.py` before committing the manifests and lockfiles together.
 
-The build script uses the Cargo `application` profile for both application slots. It optimizes elliptic curve arithmetic for speed while limiting overall image size. The bootloader retains the size-optimized `release` profile. A manual `cargo build --release` of the application will use different optimization settings.
+The build script uses the Cargo `application` profile for both application slots. It optimizes elliptic curve arithmetic for speed while limiting overall image size. Stage0 uses the size-optimized `release` profile. BOOT uses the `boot` profile with speed optimizations for P-384 arithmetic and SHA-384. A manual `cargo build --release` of the application will use different optimization settings.
 
 ## Choose a signing identity
 
@@ -42,8 +42,8 @@ ssh-add -l
 Use `--key-name` to select the full comment after the key type and Base64 data in `ssh-add -L`. Quote comments containing spaces. No local public key file is required.
 
 ~~~bash
-uv run scripts/build.py --key-name "NRFKey firmware signing" --compile-only
-uv run scripts/build.py --key-name "NRFKey firmware signing" --version 1 --security 1
+uv run scripts/build.py --key-name "NrfKey firmware signing" --compile-only
+uv run scripts/build.py --key-name "NrfKey firmware signing"
 ~~~
 
 Matching is exact and case-sensitive. Empty, missing or duplicate names are rejected. Compare the printed SHA-256 fingerprint with a trusted record before deploying or signing. The build pins the selected public key across compilation and signing. A compile-only build queries the agent without requesting a signature.
@@ -67,7 +67,7 @@ Use this option only for a new trust root. Run the following commands from the r
     echo "Check existing keys/dev and keys/dev.pub before generating a new identity." >&2
     exit 1
   fi
-  ssh-keygen -t ecdsa -b 384 -f keys/dev -C "NRFKey firmware signing"
+  ssh-keygen -t ecdsa -b 384 -f keys/dev -C "NrfKey firmware signing"
   ssh-keygen -lf keys/dev.pub
 )
 ~~~
@@ -93,22 +93,32 @@ This step requires only the public key. The build embeds the same release key in
 
 ## Sign a release
 
-Choose positive 32-bit release and security numbers according to the [update policy](upgrade.md). For example, to sign an initial release:
+Edit the following fields in [Cargo.toml](../Cargo.toml).
+
+```toml
+[package]
+version = "0.2.0"
+
+[package.metadata.firmware]
+boot-version = 2
+app-version = 2
+security-version = 1
+```
+
+Use a positive major.minor.patch release (8, 8 and 16 bits). Increment the release for every publication. Refresh the root package entry in Cargo.lock after changing the package version, for example with `cargo update -p nrfkey --offline`, and review the diff before building with `--locked`.
+
+Each component counter and the security floor are positive 32-bit integers. Advance the counter of every component that needs installation, including changes in shared code. Keep the security level unless an update must permanently raise the floor. The console compares counters, so every device with the same component counter must have equivalent functionality. Changes to release metadata alone are committed through an APP trial.
 
 ~~~bash
-uv run scripts/build.py --version 1 --security 1
+uv run scripts/build.py --key-name "NrfKey firmware signing"
 ~~~
 
-The signer matches the complete public key against agent identities and prints the SSH fingerprint. Review the fingerprint before approving the single signing request. Both slots share one [signed manifest](architecture.md#shared-release-manifest). Name lookup and signing use one agent connection. The signer verifies the response and both payloads before publishing. An agent may separately ask you to unlock its vault. If the identity is unavailable, approval is denied or verification fails, the build stops without publishing a release.
-
-The script prints the output directory `dist/release-<release>-<security>/` and refuses to replace existing releases. Retain the original signed artifacts. Re-signing can change header digests even when the application bytes are unchanged.
+Review the SSH fingerprint before approving the single [signed manifest](architecture.md#shared-release-manifest). Keep the original ZIP for interrupted installations. The build refuses to overwrite a published version. Intermediate ELF, raw binaries and the public key remain under `target/firmware/`.
 
 | Artifact | Intended use |
 | --- | --- |
-| `factory.bin` | Initial SWD provisioning with bootloader, initial state and signed slot A |
-| `*.ab` | USB update with one signed manifest and both linked payloads |
-| `dev.pub` | OpenSSH public key for fingerprint checks and build records |
-| `*.elf`, remaining `*.bin` | Debugging and size analysis |
+| `dist/nrfkey-<version>.zip` | WebHID update of BOOT and APP |
+| `dist/nrfkey-<version>-factory.bin` | Initial SWD provisioning including stage 0, BOOT, initial state and slot A |
 
 ## Agent troubleshooting
 

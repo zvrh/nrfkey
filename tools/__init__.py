@@ -1,1 +1,1 @@
-"""NRFKey signing and USB tools."""
+"""NrfKey signing and USB tools."""

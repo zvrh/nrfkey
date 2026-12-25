@@ -5,6 +5,7 @@ use embassy_time::{Duration, Instant, with_timeout};
 
 include!("install.rs");
 include!("transfer.rs");
+include!("../copy_boot.rs");
 include!("provision.rs");
 include!("secret.rs");
 
@@ -28,12 +29,16 @@ fn dfu(s: State, current: Image, expected: [u8; 48]) -> ! {
     let mut hid = usb(p.USBD);
 
     let end = Instant::now() + Duration::from_secs(180);
-    let mut idle = Instant::now() + Duration::from_secs(15);
+    let mut idle = Instant::now() + Duration::from_secs(45);
     let mut buf = [0; 64];
 
     while Instant::now() < end && Instant::now() < idle {
         dog.pet();
-        blink(PURPLE, 220);
+        if tx.next == 0 {
+            blink(DFU_CYAN, 350);
+        } else {
+            led(DFU_CYAN);
+        }
         match block_on(with_timeout(Duration::from_millis(80), hid.read(&mut buf))) {
             Err(_) => continue,
             Ok(Err(_)) => {
@@ -45,6 +50,10 @@ fn dfu(s: State, current: Image, expected: [u8; 48]) -> ! {
         }
 
         let mut r = [0; 64];
+        if buf[0] == 2 {
+            // Commit verifies the payload before publishing the header.
+            led(0x080808);
+        }
         let result = tx.push(&buf);
         r[0] = if result.is_some() { 0 } else { 1 };
         r[4..8].copy_from_slice(&(tx.next as u32).to_le_bytes());
@@ -57,14 +66,17 @@ fn dfu(s: State, current: Image, expected: [u8; 48]) -> ! {
 
         match result {
             Some(true) => {
-                led(0x080808);
-                if prepare(s).is_some() {
+                if tx.boot {
+                    request_copy(other(current.slot), tx.total);
+                    reboot(NORMAL)
+                }
+                if tx.prepare(s).is_some() {
                     pulse(GREEN, 200);
                     reboot(NORMAL)
                 }
                 break;
             }
-            Some(false) => idle = Instant::now() + Duration::from_secs(15),
+            Some(false) => idle = Instant::now() + Duration::from_secs(45),
             None => break,
         }
     }
@@ -82,11 +94,13 @@ fn main() -> ! {
     // Accept requests only after a software reset and consume each request once.
     let code = if rd(REASON) == 4 { rd(GP) } else { NORMAL };
     wr(GP, NORMAL);
-    acl(0, 0, ROOT, 2);
+    acl(0, 0, REQUEST, 2);
     let (s, current, trial) = install(state(), code == CONFIRM);
 
-    if !trial && code == LOCK && !locked() && provision_lock() {
-        wr(0x40000550, 0);
+    if !trial && matches!(code, LOCK | LOCK_BASIC) && !locked() && provision_lock(code) {
+        if code == LOCK {
+            wr(0x40000550, 0);
+        }
         reboot(NORMAL)
     }
 
@@ -97,6 +111,7 @@ fn main() -> ! {
         dfu(s, current, id)
     }
 
+    acl(4, REQUEST, ROOT, 2);
     storage_key();
     acl(3, ROOT, STATE, 6);
     acl(1, STATE, STORAGE, 2);

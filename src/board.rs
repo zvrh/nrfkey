@@ -38,7 +38,12 @@ async fn run(mut dev: Control) {
     dev.0.run().await
 }
 
-pub fn usb(dev: embassy_nrf::Peri<'static, peripherals::USBD>) -> Hid {
+#[cfg(feature = "boot")]
+type Interfaces = Hid;
+#[cfg(not(feature = "boot"))]
+type Interfaces = (Hid, Hid);
+
+pub fn usb(dev: embassy_nrf::Peri<'static, peripherals::USBD>) -> Interfaces {
     use alloc::boxed::Box;
 
     let d = usb::Driver::new(dev, Irqs, HardwareVbusDetect::new(Irqs));
@@ -51,11 +56,11 @@ pub fn usb(dev: embassy_nrf::Peri<'static, peripherals::USBD>) -> Hid {
         },
     );
     c.product = Some(if cfg!(feature = "boot") {
-        "NRFKey DFU"
+        "NrfKey DFU"
     } else {
-        "NRFKey"
+        "NrfKey"
     });
-    c.manufacturer = Some("NRFKey");
+    c.manufacturer = Some("NrfKey");
     c.composite_with_iads = false;
     c.device_class = 0;
     c.device_sub_class = 0;
@@ -70,31 +75,39 @@ pub fn usb(dev: embassy_nrf::Peri<'static, peripherals::USBD>) -> Hid {
         Box::leak(Box::new([0; 128])),
     );
 
-    let h = Hid::new(
-        &mut b,
-        Box::leak(Box::new(State::new())),
-        Config {
-            report_descriptor: if cfg!(feature = "boot") {
-                &[
-                    6, 0, 0xff, 9, 1, 0xa1, 1, 9, 2, 0x15, 0, 0x26, 255, 0, 0x75, 8, 0x95, 64,
-                    0x81, 2, 9, 3, 0x95, 64, 0x91, 2, 0xc0,
-                ]
-            } else {
-                &[
-                    6, 0xd0, 0xf1, 9, 1, 0xa1, 1, 9, 0x20, 0x15, 0, 0x26, 255, 0, 0x75, 8, 0x95,
-                    64, 0x81, 2, 9, 0x21, 0x95, 64, 0x91, 2, 0xc0,
-                ]
+    const VENDOR: &[u8] = &[
+        6, 0, 0xff, 9, 1, 0xa1, 1, 9, 2, 0x15, 0, 0x26, 255, 0, 0x75, 8, 0x95, 64, 0x81, 2, 9, 3,
+        0x95, 64, 0x91, 2, 0xc0,
+    ];
+    let mut interface = |report_descriptor, poll_ms| {
+        Hid::new(
+            &mut b,
+            Box::leak(Box::new(State::new())),
+            Config {
+                report_descriptor,
+                request_handler: None,
+                poll_ms,
+                max_packet_size: 64,
+                hid_subclass: HidSubclass::No,
+                hid_boot_protocol: HidBootProtocol::None,
             },
-            request_handler: None,
-            poll_ms: if cfg!(feature = "boot") { 1 } else { 5 },
-            max_packet_size: 64,
-            hid_subclass: HidSubclass::No,
-            hid_boot_protocol: HidBootProtocol::None,
-        },
-    );
+        )
+    };
 
+    #[cfg(not(feature = "boot"))]
+    let fido = interface(
+        &[
+            6, 0xd0, 0xf1, 9, 1, 0xa1, 1, 9, 0x20, 0x15, 0, 0x26, 255, 0, 0x75, 8, 0x95, 64, 0x81,
+            2, 9, 0x21, 0x95, 64, 0x91, 2, 0xc0,
+        ],
+        5,
+    );
+    let management = interface(VENDOR, if cfg!(feature = "boot") { 1 } else { 5 });
     EXEC.spawner().spawn(run(Control(b.build())).unwrap());
-    h
+    #[cfg(not(feature = "boot"))]
+    return (fido, management);
+    #[cfg(feature = "boot")]
+    management
 }
 
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -240,7 +253,10 @@ pub fn reboot(code: u32) -> ! {
 
 pub const RED: u32 = 0x001400;
 pub const GREEN: u32 = 0x300000;
+#[cfg(not(feature = "boot"))]
 pub const PURPLE: u32 = 0x001010;
+#[cfg(feature = "boot")]
+pub const DFU_CYAN: u32 = 0x100010;
 
 #[cfg(not(feature = "boot"))]
 pub const YELLOW: u32 = 0x303000;

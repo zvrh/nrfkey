@@ -13,6 +13,7 @@ from tools.fw import public_point
 def main():
     os.chdir(ROOT)
     run([sys.executable, "-m", "tests.test_host"], check=True)
+    run(["node", "tests/web.mjs"], check=True)
     version = check_output(["rustc", "-vV"], text=True)
     host = next(
         line.split()[1] for line in version.splitlines() if line.startswith("host:")

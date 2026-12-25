@@ -8,11 +8,7 @@ use embassy_time::{Duration, Instant, with_timeout};
 use opensk::{
     Ctap, Transport,
     api::{clock::Clock, connection::*, customization::*, key_store, user_presence::*},
-    ctap::{
-        Channel,
-        hid::{CtapHid, CtapHidCommand, KeepaliveStatus, ProcessedPacket},
-        status_code::*,
-    },
+    ctap::{Channel, status_code::*},
     env::Env,
 };
 use store::Store;
@@ -28,6 +24,7 @@ const RUNNING: usize = if cfg!(feature = "slot-b") {
 #[cortex_m_rt::entry]
 fn main() -> ! {
     crate::heap();
+    assert_eq!(rd(RUNNING + SELECTOR) as usize, RUNNING);
     let trial = rd(GP) == TRIAL;
     wr(GP, NORMAL);
     let p = init_app();
@@ -73,8 +70,9 @@ fn main() -> ! {
         }
     };
 
+    let (fido, mut management) = usb(p.usbd);
     let mut ctap = Ctap::new(Device {
-        hid: ctap_tx::start(usb(p.usbd)),
+        hid: ctap_tx::start(fido),
         processing: None,
         rng,
         touch,
@@ -83,6 +81,7 @@ fn main() -> ! {
         color: YELLOW,
         store,
         reset: NORMAL,
+        lock_warning_until: None,
         soft: reason != 0,
     });
 
@@ -110,7 +109,35 @@ fn main() -> ! {
     let mut buf = [0; 64];
     loop {
         dog.pet();
-        if let Ok(RecvStatus::Received(_)) = ctap.env().recv(&mut buf, 250) {
+        use embassy_futures::select::{Either, select};
+        let mut request = [0; 64];
+        let input = block_on(with_timeout(
+            Duration::from_millis(250),
+            select(management.read(&mut request), ctap.env().hid.read(&mut buf)),
+        ));
+        if let Ok(Either::First(Ok(64))) = input {
+            let mut reply = [0; 64];
+            reply[..2].copy_from_slice(&request[..2]);
+            let n = request[2] as usize;
+            let result = if n <= 61 {
+                ctap.env().manage(request[0], &request[3..3 + n])
+            } else {
+                vec![0x27]
+            };
+            reply[2] = result[0];
+            reply[3] = (result.len() - 1) as u8;
+            reply[4..3 + result.len()].copy_from_slice(&result[1..]);
+            if !matches!(
+                block_on(with_timeout(
+                    Duration::from_secs(1),
+                    management.write(&reply)
+                )),
+                Ok(Ok(()))
+            ) {
+                ctap.env().reset = NORMAL;
+                clear_receipt();
+            }
+        } else if let Ok(Either::Second(Ok(64))) = input {
             let replies = ctap.process_hid_packet(&buf, Transport::MainHid);
             if ctap.env().processing.take().is_some() {
                 ctap_tx::idle();
@@ -151,6 +178,7 @@ struct Device {
     color: u32,
     store: Store,
     reset: u32,
+    lock_warning_until: Option<u64>,
     soft: bool,
 }
 
@@ -321,42 +349,45 @@ impl Env for Device {
     }
 
     fn firmware_version(&self) -> Option<u64> {
-        Some(rd(RUNNING + 8) as u64)
+        Some(release_status(rd, RUNNING)[0] as u64)
     }
 
-    // Select the prompt for standard CTAP requests and handle only vendor command 0x43 here.
+    // Keep maintenance requests on the dedicated vendor HID interface.
     fn process_vendor_command(&mut self, b: &[u8], channel: Channel) -> Option<Vec<u8>> {
         self.color = if b.first() == Some(&1) {
             0x000030
         } else {
             YELLOW
         };
-        if b.first() != Some(&0x43) {
-            let Channel::MainHid(cid) = channel;
-            self.processing = Some(cid);
-            ctap_tx::processing(cid);
-            return None;
-        }
+        let Channel::MainHid(cid) = channel;
+        self.processing = Some(cid);
+        ctap_tx::processing(cid);
+        None
+    }
+}
 
+impl Device {
+    fn manage(&mut self, op: u8, data: &[u8]) -> Vec<u8> {
         let denied = || vec![0x27];
-        Some(match &b[1..] {
-            [0] => {
+        // Only the next management request may acknowledge the warning.
+        let warning = self.lock_warning_until.take();
+        match (op, data) {
+            (0, []) => {
                 let mut r = vec![0];
-                r.extend(rd(RUNNING + 8).to_le_bytes());
-                r.extend(rd(RUNNING + 12).to_le_bytes());
+                for value in release_status(rd, RUNNING) {
+                    r.extend(value.to_le_bytes());
+                }
                 r.push(locked() as u8);
                 r.push((RUNNING == SLOT_B) as u8);
                 r
             }
-
-            // Expose only the public firmware verification point, never credential storage.
-            [0x01] => {
-                let mut response = vec![0];
-                response.extend_from_slice(crate::release_key::RELEASE_KEY);
-                response
+            (1 | 2, []) => {
+                let key = crate::release_key::RELEASE_KEY;
+                let mut r = vec![0];
+                r.extend_from_slice(if op == 1 { &key[..49] } else { &key[49..] });
+                r
             }
-
-            [0x03, token @ ..] if token.len() == 16 => {
+            (3, token) if token.len() == 16 => {
                 let matches = token.iter().any(|b| *b != 0)
                     && token
                         .as_chunks::<4>()
@@ -365,40 +396,49 @@ impl Env for Device {
                         .enumerate()
                         .all(|(i, c)| *c == rd(RECEIPT + 4 * i).to_le_bytes());
                 if !matches {
-                    return Some(denied());
+                    return denied();
                 }
                 clear_receipt();
                 vec![0]
             }
 
-            [0x10, id @ ..] => {
+            (0x10, id) => {
                 let Ok(id) = <&[u8; 48]>::try_from(id) else {
-                    return Some(denied());
+                    return denied();
                 };
-                if let Err(error) = self.authorize_update(channel) {
+                if let Err(error) = self.authorize_update() {
                     pulse(RED, 400);
-                    return Some(vec![error as u8]);
+                    return vec![error as u8];
                 }
                 write_mail(id);
                 self.reset = UPDATE;
                 self.issue_receipt()
             }
 
-            [0x11, b'S', b'W', b'D'] => {
+            (0x11 | 0x12, b"SWD") => {
                 if locked() {
-                    return Some(vec![0]);
+                    return denied();
                 }
-                if !rev3(rd(0x10000100), rd(0x10000104)) {
-                    return Some(vec![0x2b]);
+                let Some(code) = lock_request(rd(0x10000100), rd(0x10000104)) else {
+                    return denied();
+                };
+                if code == LOCK_BASIC && op == 0x11 {
+                    self.lock_warning_until = Some(self.make_timer(60_000));
+                    return vec![0x2b];
+                }
+                if op == 0x12
+                    && (code != LOCK_BASIC || !warning.is_some_and(|t| !self.is_elapsed(&t)))
+                {
+                    return denied();
                 }
                 if !self.authorize_lock() {
-                    return Some(denied());
+                    return denied();
                 }
-                self.reset = LOCK;
+                self.reset = code;
                 self.issue_receipt()
             }
             _ => denied(),
-        })
+        }
     }
 }
 
@@ -412,14 +452,11 @@ impl Device {
         reply
     }
 
-    fn authorize_update(&mut self, channel: Channel) -> CtapResult<()> {
-        let Channel::MainHid(cid) = channel;
+    fn authorize_update(&mut self) -> CtapResult<()> {
         let mut action = Gesture::default();
         let deadline = self.make_timer(20_000);
         let mut previous = None;
         let mut phase_start = 0;
-        let mut next_keepalive = 0;
-        let mut packet = [0; 64];
 
         while !self.is_elapsed(&deadline) {
             let now = Instant::now().as_millis();
@@ -427,49 +464,20 @@ impl Device {
             let phase = action.update_phase(now, pressed);
             if previous != Some(phase) {
                 phase_start = now;
-                next_keepalive = now;
                 previous = Some(phase);
             }
 
-            match phase {
-                UpdatePhase::Release => led(if pressed == Some(true) { 0x082000 } else { 0 }),
-                UpdatePhase::Ready => led(if (now - phase_start) % 500 < 300 {
-                    PURPLE
-                } else {
-                    0
-                }),
-                UpdatePhase::Holding => led(PURPLE),
-                UpdatePhase::Approved => {
-                    led(GREEN);
-                    return Ok(());
-                }
+            if phase == UpdatePhase::Approved {
+                led(GREEN);
+                return Ok(());
             }
+            led(if phase.purple_on(now - phase_start, pressed) {
+                PURPLE
+            } else {
+                0
+            });
 
-            if now >= next_keepalive {
-                let status = if phase == UpdatePhase::Holding {
-                    KeepaliveStatus::Processing
-                } else {
-                    KeepaliveStatus::UpNeeded
-                };
-                for reply in CtapHid::<Self>::keepalive(cid, status) {
-                    self.send(&reply, UsbEndpoint::MainHid)?;
-                }
-                next_keepalive = now + 100;
-            }
-
-            // Background requests on another channel must not cancel a valid hold.
-            if let RecvStatus::Received(_) = self.recv(&mut packet, 5)? {
-                let (sender, message) = CtapHid::<Self>::process_single_packet(&packet);
-                if sender != cid {
-                    for reply in CtapHid::<Self>::busy_error(sender) {
-                        self.send(&reply, UsbEndpoint::MainHid)?;
-                    }
-                } else if matches!(message, ProcessedPacket::InitPacket { cmd, .. }
-                    if cmd == CtapHidCommand::Cancel as u8 || cmd == CtapHidCommand::Init as u8)
-                {
-                    return Err(Ctap2StatusCode::CTAP2_ERR_KEEPALIVE_CANCEL);
-                }
-            }
+            embassy_time::block_for(Duration::from_millis(5));
         }
         Err(Ctap2StatusCode::CTAP2_ERR_USER_ACTION_TIMEOUT)
     }

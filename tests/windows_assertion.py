@@ -15,7 +15,7 @@ from fido2.webauthn import (
 
 
 def registration(alg, resident=False):
-    rp = PublicKeyCredentialRpEntity(id="nrfkey.test", name="NRFKey local test")
+    rp = PublicKeyCredentialRpEntity(id="nrfkey.test", name="NrfKey local test")
     server = Fido2Server(rp)
     server.allowed_algorithms = [a for a in server.allowed_algorithms if a.alg == alg]
     if not server.allowed_algorithms:

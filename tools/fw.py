@@ -1,11 +1,11 @@
-"""NRFKey image format and SSH agent signing. Only public keys enter this tool."""
+"""NrfKey image format and SSH agent signing. Only public keys enter this tool."""
 
-import sys
+import json
 from base64 import b64decode
-from contextlib import closing
 from hashlib import sha384
-from pathlib import Path
+from io import BytesIO
 from struct import pack, unpack_from
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization as ser
@@ -14,22 +14,12 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 SLOTS = (0x20000, 0x60000)
 HEADER = 512
 MAX_BODY = 0x40000 - HEADER
-MAX_BUNDLE = HEADER + 2 * MAX_BODY
-MAGIC = b"NRFKMAN1"
+BOOT = 0x9000
+REQUEST = 0x1C000
+MAGIC = b"NRFKZIP1"
 BOARD = b"NRFK5284"
-SIGNED = 136
+SIGNED = 200
 SELECTOR = SIGNED + 96
-
-
-def read_limited(path, limit):
-    path = Path(path)
-    if path.stat().st_size > limit:
-        raise ValueError(f"File exceeds {limit} bytes: {path}")
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"File exceeds {limit} bytes: {path}")
-    return data
 
 
 def public_point(data):
@@ -115,125 +105,83 @@ def check_payload(payload, slot):
         raise ValueError("Incompatible vector table")
 
 
-def sign_bundle(agent, pub, version, security, a, b):
-    """Sign one canonical manifest after checking both linked payloads."""
-    if not all(0 < n <= 0xFFFFFFFF for n in (version, security)):
-        raise ValueError("Invalid version pair")
-    manifest = pack("<8sII8s", MAGIC, version, security, BOARD)
-    bodies = [data + b"\xff" * (-len(data) % 4) for data in (a, b)]
-    for slot, body in zip(SLOTS, bodies):
-        check_payload(body, slot)
-        manifest += pack("<II", slot, len(body)) + sha384(body).digest()
+def versions(package):
+    version = package["version"]
+    major, minor, patch = map(int, version.split("."))
+    if not (
+        0 <= major <= 255
+        and 0 <= minor <= 255
+        and 0 <= patch <= 65535
+        and version == f"{major}.{minor}.{patch}"
+    ):
+        raise ValueError("Expected major.minor.patch (8/8/16 bits)")
+    meta = package["metadata"]["firmware"]
+    values = (
+        major << 24 | minor << 16 | patch,
+        meta["security-version"],
+        meta["app-version"],
+        meta["boot-version"],
+    )
+    if not all(type(x) is int and 0 < x <= 0xFFFFFFFF for x in values):
+        raise ValueError("All versions must be positive uint32")
+    return values
 
-    identity = agent_identity(agent, pub)
-    print(f"Signing one A/B manifest with {identity.fingerprint}", flush=True)
-    header = manifest + signature(identity, manifest)
-    bundle = header.ljust(HEADER, b"\0") + b"".join(bodies)
-    split_bundle(bundle, pub)
-    return bundle
 
-
-def verify_header(header, pub):
-    if len(header) != HEADER or any(header[SELECTOR + 4 :]):
-        raise ValueError("Invalid header length or padding")
-    magic, version, security, board = unpack_from("<8sII8s", header)
-    if (magic, board) != (MAGIC, BOARD) or not version or not security:
-        raise ValueError("Unsupported manifest")
-    entries = {}
-    for base, offset in zip(SLOTS, (24, 80)):
-        slot, length, digest = unpack_from("<II48s", header, offset)
-        if slot != base or not 8 <= length <= MAX_BODY or length % 4:
-            raise ValueError("Invalid signed slot descriptor")
-        entries[slot] = (length, digest)
-
+def sign_release(agent, pub, package, a, b, boot):
+    release, security, app_version, boot_version = versions(package)
+    manifest = pack("<8sII8s", MAGIC, release, security, BOARD)
+    meta = {
+        "format": 1,
+        "device": "nrfkey",
+        "chip": "nrf52840",
+        "version": package["version"],
+        "security_version": security,
+        "app_version": app_version,
+        "boot_version": boot_version,
+        "images": {},
+    }
+    files = {}
+    for name, base, data in zip(
+        ("app-a.bin", "app-b.bin", "boot.bin"), (*SLOTS, BOOT), (a, b, boot)
+    ):
+        body = data + b"\xff" * (-len(data) % 4)
+        check_payload(body, base)
+        if pub not in body or (base == BOOT and len(body) + HEADER > REQUEST - BOOT):
+            raise ValueError(f"Invalid size or signing identity in {name}")
+        digest = sha384(body).digest()
+        meta["images"][name] = {
+            "address": base,
+            "size": len(body),
+            "sha384": digest.hex(),
+        }
+        manifest += pack("<II", base, len(body)) + digest
+        files[name] = body
+    manifest += pack("<II", app_version, boot_version)
+    assert len(manifest) == SIGNED
+    raw = signature(agent_identity(agent, pub), manifest)
     sig = utils.encode_dss_signature(
-        int.from_bytes(header[SIGNED : SIGNED + 48], "big"),
-        int.from_bytes(header[SIGNED + 48 : SELECTOR], "big"),
+        int.from_bytes(raw[:48], "big"), int.from_bytes(raw[48:], "big")
     )
     ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), pub).verify(
-        sig, header[:SIGNED], ec.ECDSA(hashes.SHA384())
+        sig, manifest, ec.ECDSA(hashes.SHA384())
     )
-    return (version, security), entries
+    out = BytesIO()
+    with ZipFile(out, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", json.dumps(meta, indent=2))
+        archive.writestr("manifest.sig", raw)
+        for name, body in files.items():
+            archive.writestr(name, body)
+    images = tuple(
+        (manifest + raw + pack("<I", base)).ljust(HEADER, b"\0") + body
+        for base, body in zip((*SLOTS, BOOT), files.values())
+    )
+    return out.getvalue(), images
 
 
-def verify_body(body, slot, entry):
-    check_payload(body, slot)
-    if (len(body), sha384(body).digest()) != entry:
-        raise ValueError("Payload does not match signed manifest")
-
-
-def verify(image, pub, expected=None):
-    version, entries = verify_header(image[:HEADER], pub)
-    slot = unpack_from("<I", image, SELECTOR)[0]
-    if slot not in SLOTS or (expected is not None and slot != expected):
-        raise ValueError("Wrong slot")
-    verify_body(image[HEADER:], slot, entries[slot])
-    return version
-
-
-def verify_bundle(bundle, pub):
-    """Authenticate both payloads and return the signed versions and USB images."""
-    if not HEADER + 16 <= len(bundle) <= MAX_BUNDLE:
-        raise ValueError("Invalid bundle length")
-    header = bundle[:HEADER]
-    version, entries = verify_header(header, pub)
-    if any(header[SELECTOR : SELECTOR + 4]):
-        raise ValueError("Bundle slot selector must be zero")
-    cursor = HEADER
-    images = []
-    for slot in SLOTS:
-        end = cursor + entries[slot][0]
-        body = bundle[cursor:end]
-        verify_body(body, slot, entries[slot])
-        # Only the routing field changes. Both descriptors are covered by the signature.
-        images.append(
-            header[:SELECTOR] + pack("<I", slot) + header[SELECTOR + 4 :] + body
-        )
-        cursor = end
-    if cursor != len(bundle):
-        raise ValueError("Trailing bundle data")
-    return version, tuple(images)
-
-
-def split_bundle(bundle, pub):
-    return verify_bundle(bundle, pub)[1]
-
-
-def factory(boot, image, pub):
-    verify(image, pub, SLOTS[0])
-    if not 8 <= len(boot) <= 0x1D000:
+def factory(stage0, boot, image):
+    if not 8 <= len(stage0) <= BOOT or len(boot) > REQUEST - BOOT:
         raise ValueError("Boot size")
     record = pack("<II", 1, 1) + sha384(image[:HEADER]).digest() + bytes(48)
     record += sha384(record).digest() + b"NSK3"
-    return (boot.ljust(0x1E000, b"\xff") + record).ljust(0x20000, b"\xff") + image
-
-
-if __name__ == "__main__":
-    match sys.argv[1:]:
-        case ["public", source, out]:
-            point = public_point(read_limited(source, 16384))
-            with Path(out).open("xb") as f:
-                f.write(public_text(point))
-        case ["sign", public, version, security, a, b, out]:
-            pub = public_point(read_limited(public, 16384))
-            from paramiko import Agent
-
-            with closing(Agent()) as agent:
-                bundle = sign_bundle(
-                    agent,
-                    pub,
-                    int(version),
-                    int(security),
-                    read_limited(a, MAX_BODY),
-                    read_limited(b, MAX_BODY),
-                )
-            with Path(out).open("xb") as f:
-                f.write(bundle)
-        case ["factory", boot, image, pub, out]:
-            key = public_point(read_limited(pub, 16384))
-            a, _ = split_bundle(read_limited(image, MAX_BUNDLE), key)
-            Path(out).write_bytes(factory(read_limited(boot, 0x1D000), a, key))
-        case _:
-            sys.exit(
-                "public INPUT OPENSSH_PUB | sign PUBLIC RELEASE SECURITY BIN_A BIN_B OUT | factory BOOT BUNDLE PUBLIC OUT"
-            )
+    prefix = stage0.ljust(BOOT, b"\xff") + boot
+    return (prefix.ljust(0x1E000, b"\xff") + record).ljust(0x20000, b"\xff") + image

@@ -17,13 +17,13 @@ fn hash(b: &[u8]) -> [u8; 48] {
     Sha384::digest(b).into()
 }
 
-const SIGNED: usize = 136;
-const SELECTOR: usize = SIGNED + 96;
+const SIGNED: usize = 200;
 
 fn payload_digest(header: &[u8], slot: usize) -> &[u8] {
     let start = match slot {
         SLOT_A => 32,
         SLOT_B => 88,
+        BOOT => 144,
         _ => unreachable!(),
     };
     &header[start..start + 48]
@@ -33,21 +33,24 @@ fn payload_digest(header: &[u8], slot: usize) -> &[u8] {
 // signed descriptor is authoritative, even when both payloads have equal sizes.
 fn manifest(b: &[u8], slot: usize) -> Option<Image> {
     if b.len() != HEADER
-        || &b[..8] != b"NRFKMAN1"
+        || &b[..8] != b"NRFKZIP1"
         || &b[16..24] != b"NRFK5284"
         || word(b, 8) == 0
         || word(b, 12) == 0
-        || !matches!(slot, SLOT_A | SLOT_B)
+        || word(b, APP_VERSION) == 0
+        || word(b, BOOT_VERSION) == 0
+        || !matches!(slot, SLOT_A | SLOT_B | BOOT)
         || word(b, SELECTOR) as usize != slot
         || b[SELECTOR + 4..].iter().any(|x| *x != 0)
     {
         return None;
     }
 
-    for (offset, base) in [(24, SLOT_A), (80, SLOT_B)] {
+    for (offset, base) in [(24, SLOT_A), (80, SLOT_B), (136, BOOT)] {
         let len = word(b, offset + 4) as usize;
         if word(b, offset) as usize != base
             || !(8..=SIZE - HEADER).contains(&len)
+            || (base == BOOT && len > REQUEST - BOOT - HEADER)
             || !len.is_multiple_of(4)
         {
             return None;
@@ -64,7 +67,14 @@ fn manifest(b: &[u8], slot: usize) -> Option<Image> {
     Some(Image {
         slot,
         security: word(b, 12),
-        len: word(b, if slot == SLOT_A { 28 } else { 84 }) as usize,
+        len: word(
+            b,
+            match slot {
+                SLOT_A => 28,
+                SLOT_B => 84,
+                _ => 140,
+            },
+        ) as usize,
         id: hash(b),
     })
 }
@@ -72,22 +82,41 @@ fn manifest(b: &[u8], slot: usize) -> Option<Image> {
 fn image(a: usize) -> Option<Image> {
     let h = bytes(a, HEADER);
     let v = manifest(h, a)?;
-    let sp = rd(a + HEADER);
-    let pc = rd(a + HEADER + 4) as usize;
-    if !(0x20000008..=0x2003ff00).contains(&sp)
-        || !sp.is_multiple_of(8)
-        || pc % 2 != 1
-        || !(a + HEADER..a + HEADER + v.len).contains(&pc)
-        || hash(bytes(a + HEADER, v.len)) != payload_digest(h, a)
-    {
+    if !valid_vectors(v) || hash(bytes(a + HEADER, v.len)) != payload_digest(h, a) {
         return None;
     }
     Some(v)
 }
 
-// Reinstallation and release rollback are allowed within the confirmed security floor.
+fn valid_vectors(v: Image) -> bool {
+    let a = v.slot;
+    let sp = rd(a + HEADER);
+    let pc = rd(a + HEADER + 4) as usize;
+    (0x20000008..=0x2003ff00).contains(&sp)
+        && sp.is_multiple_of(8)
+        && pc % 2 == 1
+        && (a + HEADER..a + HEADER + v.len).contains(&pc)
+}
+
+// Validate both the initial transfer and every trial against the installed BOOT.
+fn compatible(old: Image, h: &[u8], boot_update: bool) -> bool {
+    let [release, security, boot, app, pending] = release_status(rd, old.slot);
+    if word(h, 12) < security || word(h, 8) < release.max(pending) || word(h, APP_VERSION) < app {
+        return false;
+    }
+    if boot_update {
+        return word(h, BOOT_VERSION) > boot && word(h, 8) > release.max(pending);
+    }
+    // When a BOOT update is waiting for APP, require the very same signed manifest.
+    word(h, BOOT_VERSION) == boot
+        && (pending == 0 || h[..SIGNED] == *bytes(BOOT, SIGNED))
+        && (word(h, 8) > release || h[..SIGNED] == *bytes(old.slot, SIGNED))
+}
+
 fn allowed(old: Image, new: Image) -> bool {
-    new.slot != old.slot && new.security >= old.security
+    new.slot != old.slot
+        && new.security >= old.security
+        && compatible(old, bytes(new.slot, HEADER), false)
 }
 
 // One logical snapshot. The alternate page exists only for power-safe replacement.
@@ -165,18 +194,6 @@ fn confirmed(s: State) -> Image {
         .find(|&a| hash(bytes(a, HEADER)) == s.old)
         .unwrap();
     image(addr).unwrap()
-}
-
-fn prepare(s: State) -> Option<State> {
-    if s.phase != STABLE {
-        return None;
-    }
-    let old = confirmed(s);
-    let new = image(other(old.slot))?;
-    if !allowed(old, new) {
-        return None;
-    }
-    Some(save(s, PENDING, s.old, new.id))
 }
 
 // Persist TESTING before jumping so a reset without confirmation restores the old slot.

@@ -52,6 +52,17 @@ enum UpdatePhase {
     Approved,
 }
 
+impl UpdatePhase {
+    fn purple_on(self, elapsed_ms: u64, pressed: Option<bool>) -> bool {
+        match self {
+            Self::Release => pressed == Some(true) && elapsed_ms % 160 < 80,
+            Self::Ready => elapsed_ms % 500 < 300,
+            Self::Holding => true,
+            Self::Approved => false,
+        }
+    }
+}
+
 impl Gesture {
     // Do not invite a press until the fresh-release guard is armed.
     fn update_phase(&mut self, now: u64, pressed: Option<bool>) -> UpdatePhase {

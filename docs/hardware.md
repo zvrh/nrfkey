@@ -42,12 +42,14 @@ An invalid scan cancels a hold and triggers a retry after 100 ms. Readings expir
 | Flashing yellow | User presence or device selection. Release, then touch once |
 | Brief green after a touch | Touch accepted. Check the host for the final result |
 | Cyan | The host asked the key to identify itself |
-| Amber during an update request | A touch was already present. Release fully and wait for flashing purple |
-| Flashing purple before authorization | Ready for a new press. Touch only if you requested this update |
+| Fast purple flashes | A touch was already present or the hold was interrupted. Release fully and wait for slow purple flashes |
+| Slow purple flashes before authorization | Ready for a new press. Touch only if you requested this update |
 | Solid purple | Hold detected. Keep touching continuously for about 5 seconds |
 | Solid green after holding | Release now. The authorization is complete and the device will restart |
 | Fast red flashes | Debug lock request. Read the [lock procedure](security.md) before holding for 8 seconds |
-| Pulsing purple, then white | Update transfer and verification. Keep the device connected |
+| Flashing cyan in DFU | Waiting for the host. Select NrfKey DFU when prompted. No touch needed |
+| Solid cyan in DFU | Receiving the image. Keep the device connected |
+| White | Checking and committing the image. Wait for reboot and host confirmation |
 | Brief red | Operation failed |
 | Slow red flashes | Check the drive and sense signals and the high-voltage regulator setting |
 

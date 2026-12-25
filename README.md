@@ -1,10 +1,10 @@
-# NRFKey
+# NrfKey
 
-NRFKey is USB FIDO2 security key firmware for the Nordic nRF52840. It integrates [Google OpenSK](https://github.com/google/OpenSK) with [Embassy](https://embassy.dev/) and uses a capacitive touch electrode and a single RGB LED for user interaction. See the [wiring guide](docs/hardware.md) before flashing.
+NrfKey is USB FIDO2 security key firmware for the Nordic nRF52840. It integrates [Google OpenSK](https://github.com/google/OpenSK) with [Embassy](https://embassy.dev/) and uses a capacitive touch electrode and a single RGB LED for user interaction. See the [wiring guide](docs/hardware.md) before flashing.
 
 - Authenticate over USB HID with ES256 and ES384 support.
 - Store credentials in encrypted on-device flash.
-- Install signed application updates over USB. The bootloader runs the new image directly from the inactive slot and restores the confirmed image if the trial fails.
+- Install signed application and BOOT updates via WebHID. The bootloader runs the new image directly from the inactive slot and restores the confirmed image if the trial fails.
 
 > **Security notice**
 >
@@ -16,7 +16,7 @@ Run these commands from the repository root in Bash on Linux or Git Bash on Wind
 
 ### Set up the build environment
 
-Install the [prerequisites](docs/build.md#prepare-the-toolchain) and prepare the Rust toolchain. Cargo fetches the pinned Google OpenSK revision on the first build or test run. The optional tests need no hardware or signing key.
+Install the [prerequisites](docs/build.md#prepare-the-toolchain) and prepare the Rust toolchain. Cargo fetches the pinned Google OpenSK revision on the first build or test run. Install Node.js 22+ for the optional offline tests.
 
 ~~~bash
 uv run scripts/setup.py
@@ -25,11 +25,11 @@ uv run scripts/test.py  # Optional checks
 
 ### Build and sign
 
-Unlock your [P-384 SSH agent identity](docs/build.md#choose-a-signing-identity). Replace `NRFKey firmware signing` with its exact comment from `ssh-add -L`. One signing request covers both application slots.
+Unlock your [P-384 SSH agent identity](docs/build.md#choose-a-signing-identity). Replace `NrfKey firmware signing` with its exact comment from `ssh-add -L`. Set the four [release fields](docs/build.md#sign-a-release) in Cargo.toml. Approve one signature for BOOT and both APP images.
 
 ~~~bash
 ssh-add -L
-uv run scripts/build.py --key-name "NRFKey firmware signing" --version 1 --security 1
+uv run scripts/build.py --key-name "NrfKey firmware signing"
 ~~~
 
 For an unsigned build only, use `uv run scripts/build.py --compile-only --public-key keys/dev.pub`.
@@ -40,36 +40,23 @@ For an unsigned build only, use `uv run scripts/build.py --compile-only --public
 
 ~~~bash
 probe-rs download --chip nRF52840_xxAA --binary-format bin --base-address 0 \
-  --verify dist/release-1-1/factory.bin &&
+  --verify dist/nrfkey-0.2.4-factory.bin &&
   probe-rs reset --chip nRF52840_xxAA
-~~~
-
-Connect the board's native USB port and check that slot A is active. On Windows, use an elevated terminal if access is denied. On Linux, grant your user access to both [HID interfaces](docs/flashing.md#3-verify-usb-enumeration).
-
-~~~bash
-uv run tools/device.py status
 ~~~
 
 ### Update over USB
 
-For example, build release 2 with the same signing identity and security level. Skip this command if you already have a signed bundle.
+Serve only the [WebHID console](web/) from the repository root.
 
 ~~~bash
-uv run scripts/build.py --key-name "NRFKey firmware signing" --version 2 --security 1
+uv run python -m http.server 8000 --bind 127.0.0.1 --directory web
 ~~~
 
-Connect one key and pass only the signed bundle. The CLI reads the release public key from the device and displays its SSH fingerprint. On Windows, the management CLI may require an elevated terminal.
+Open [NrfKey](http://127.0.0.1:8000/) in desktop Chrome or Edge. Connect one device and choose **连接设备**. The console automatically verifies the update signature with the device's release key. A freshly provisioned device should report slot A.
 
-For a reinstall or a lower release number, review both version numbers and type `y` to proceed. Enter cancels by default.
+Select the signed `nrfkey-<version>.zip` once. The console verifies all three images and enables the required actions. Choose **更新 BOOT** first when offered, then **更新 APP** after reconnection. For each action, release the sensor, hold for five seconds when purple flashes slowly and release on green. If prompted, select **NrfKey DFU**. Keep USB connected until the console verifies the receipt.
 
-Keep your finger off the sensor until purple flashes. Hold while purple is solid (about 5 seconds). **Release when the LED turns green or the CLI prints `Release now`.** Keep the key connected until the update finishes.
-
-~~~bash
-uv run tools/device.py update dist/release-2-1/release-2-1.ab
-uv run tools/device.py status
-~~~
-
-The same command can reinstall the current release. Check that the active slot changed and the expected version is running. See [USB updates and recovery](docs/upgrade.md) for compatibility and rollback rules.
+BOOT updates require a strictly increasing release number. Stage 0 stays fixed. Read the [update and recovery guide](docs/upgrade.md) before updating BOOT.
 
 ## Use a device
 
@@ -78,7 +65,7 @@ The same command can reinstall the current release. Check that the active slot c
 | Assemble a board or interpret the LED | [Hardware and controls](docs/hardware.md) |
 | Configure SSH agent signing and build a release | [Build and sign](docs/build.md) |
 | Provision a blank board with an SWD probe | [First flash and troubleshooting](docs/flashing.md) |
-| Update an existing key without replacing its bootloader | [USB updates and recovery](docs/upgrade.md) |
+| Update the application or BOOT | [USB updates and recovery](docs/upgrade.md) · [中文](docs/upgrade.zh-CN.md) |
 | Evaluate deployment risks and debug protection | [Security model](docs/security.md) |
 | 查看冷热分区和断电恢复流程 | [Flash 分区与凭据读写](docs/flash-layout.zh-CN.md) |
 | Trace a passkey from registration to flash and back | [Credential storage and encryption](docs/credential-storage.md) |
@@ -94,7 +81,8 @@ The [architecture guide](docs/architecture.md) describes the memory map, boot st
 | [src/app](src/app/) | OpenSK integration, user presence and credential storage |
 | [src/boot](src/boot/) | Boot decisions, image verification and USB update receiver |
 | [src](src/) | Shared drivers, flash access and memory layout |
-| [tools](tools/) | SSH agent signer and USB management CLI |
+| [tools](tools/) | SSH agent signing and image packaging |
+| [web](web/) | Browser-based USB maintenance |
 | [scripts](scripts/) | Environment, build and test entry points |
 | [tests](tests/) | Host tests, flash simulator and USB smoke tests |
 

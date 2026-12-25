@@ -89,6 +89,7 @@ use opensk::api::persist::Persist;
 
 include!("../../../src/app/gesture.rs");
 include!("../../../src/boot/transfer.rs");
+include!("../../../src/copy_boot.rs");
 
 fn packet(off: usize, data: &[u8]) -> [u8; 64] {
     let mut b = [0; 64];
@@ -100,13 +101,17 @@ fn packet(off: usize, data: &[u8]) -> [u8; 64] {
 }
 
 fn upload(b: &[u8], id: [u8; 48]) -> Option<bool> {
+    committed_transfer(b, id).map(|_| true)
+}
+
+fn committed_transfer(b: &[u8], id: [u8; 48]) -> Option<Transfer> {
     let mut t = Transfer::new(id, confirmed(state()));
     for part in [&b[..HEADER], &b[HEADER..]] {
         for data in part.chunks(56) {
             assert!(!t.push(&packet(t.next, data))?)
         }
     }
-    t.push(&packet(b.len(), &[]))
+    t.push(&packet(b.len(), &[]))?.then_some(t)
 }
 
 fn test_touch() {
@@ -226,6 +231,9 @@ fn main() {
     assert!(rev3(0x52840, 0x41414630));
     assert!(!rev3(0x52840, 0x41414430));
     assert!(!rev3(0x52832, 0x41414630));
+    assert_eq!(lock_request(0x52840, 0x41414630), Some(LOCK));
+    assert_eq!(lock_request(0x52840, 0x41414430), Some(LOCK_BASIC));
+    assert_eq!(lock_request(0x52832, 0x41414630), None);
     for t in [0, 1, 100, 449, 700, 1449] {
         assert_eq!(prompt_color(0x303000, t), 0x303000)
     }
@@ -257,6 +265,14 @@ fn main() {
     }
     use UpdatePhase::*;
     let mut update = Gesture::default();
+    assert!(Release.purple_on(0, Some(true)));
+    assert!(!Release.purple_on(80, Some(true)));
+    assert!(!Release.purple_on(0, Some(false)));
+    assert!(!Release.purple_on(0, None));
+    assert!(Ready.purple_on(80, Some(false)));
+    assert!(!Ready.purple_on(300, Some(false)));
+    assert!((0..5000).all(|ms| Holding.purple_on(ms, Some(true))));
+    assert!(!Approved.purple_on(0, Some(true)));
     assert_eq!(update.update_phase(0, Some(true)), Release);
     assert_eq!(update.update_phase(6010, Some(false)), Release);
     assert_eq!(update.update_phase(6039, Some(false)), Release);
@@ -274,12 +290,46 @@ fn main() {
     assert_eq!(update.update_phase(16149, Some(true)), Holding);
     assert_eq!(update.update_phase(16150, Some(true)), Approved);
     assert_eq!(update.update_phase(16151, Some(true)), Release);
-    println!("Rev3 lock gate, fresh release, gaps, interruptions and one-shot approval passed");
+    println!("SWD lock modes, fresh release, gaps, interruptions and one-shot approval passed");
     let factory = std::fs::read("target/test-data/test-factory.bin").unwrap();
     program(0, &factory);
     let (s, old, trial) = install(state(), false);
     assert!(!trial);
     assert_eq!(old.slot, SLOT_A);
+    let boot = std::fs::read("target/test-data/update.boot").unwrap();
+    let approved = hash(&boot[..HEADER]);
+    let app_update = std::fs::read("target/test-data/test2.img").unwrap();
+    assert!(upload(&app_update, hash(&app_update[..HEADER])).is_none());
+    assert_eq!(release_status(rd, SLOT_A), [7, 1, 1, 1, 0]);
+    assert!(upload(&boot, [0; 48]).is_none());
+    for offset in [0, 8, 12, 16, 24, 28, 32, 80, 175, 176, 512] {
+        let mut bad = boot.clone();
+        bad[offset] ^= 1;
+        assert!(upload(&bad, hash(&bad[..HEADER])).is_none());
+    }
+    assert!(
+        committed_transfer(&boot, approved)
+            .unwrap()
+            .prepare(s)
+            .is_none()
+    );
+    request_copy(SLOT_B, boot.len());
+    flip(SLOT_B + 512);
+    resume_copy();
+    assert_eq!(rd(BOOT + 8), 7);
+    flip(SLOT_B + 512);
+    // Simulate a power cut after erasing the first destination page.
+    interrupt_after(Some(1));
+    assert!(std::panic::catch_unwind(resume_copy).is_err());
+    interrupt_after(None);
+    resume_copy();
+    assert_eq!(bytes(BOOT, boot.len()), boot);
+    assert_eq!(release_status(rd, SLOT_A), [7, 2, 2, 1, 8]);
+    assert_eq!(rd(REQUEST + 56), u32::MAX);
+    assert!(upload(&boot, approved).is_none());
+    assert_eq!(confirmed(state()), old);
+    erase(SLOT_B);
+    println!("BOOT signature, staged copy, power recovery and replay checks passed");
     let next = std::fs::read("target/test-data/test2.img").unwrap();
     let id = hash(&next[..HEADER]);
     let same_a = std::fs::read("target/test-data/test-same.img").unwrap();
@@ -341,10 +391,15 @@ fn main() {
     );
     assert_eq!(erases(addr, addr + PAGE), count + 2);
     assert_eq!(bytes(addr - 4, 8), &next[PAGE - 4..PAGE + 4]);
-    assert!(upload(&next, id).unwrap());
+    assert!(aligned.prepare(s).is_none());
+    let tx = committed_transfer(&next, id).unwrap();
+    flash::flip(SLOT_B + 32);
+    assert!(tx.prepare(s).is_none());
+    assert_eq!(state().phase, STABLE);
+    let tx = committed_transfer(&next, id).unwrap();
     // Complete but uncommitted download must not become executable.
     assert_eq!(install(state(), false).1, old);
-    prepare(s).unwrap();
+    tx.prepare(s).unwrap();
     let (_, candidate, trial) = install(state(), false);
     assert!(trial);
     assert_eq!(candidate.slot, SLOT_B);
@@ -353,13 +408,19 @@ fn main() {
     let (s, restored, trial) = install(state(), false);
     assert!(!trial);
     assert_eq!(restored, old);
-    prepare(s).unwrap();
+    committed_transfer(&next, id).unwrap().prepare(s).unwrap();
     flash::flip(SLOT_B + HEADER + 100);
     let (s, restored, trial) = install(state(), false);
     assert_eq!(restored, old);
     assert!(!trial);
-    assert!(upload(&next, id).unwrap());
-    prepare(s).unwrap();
+    committed_transfer(&next, id).unwrap().prepare(s).unwrap();
+    assert!(install(state(), false).2);
+    // Even a confirmation must not promote an image damaged during trial.
+    flash::flip(SLOT_B + HEADER + 100);
+    let (s, restored, trial) = install(state(), true);
+    assert_eq!(restored, old);
+    assert!(!trial);
+    committed_transfer(&next, id).unwrap().prepare(s).unwrap();
     assert!(install(state(), false).2);
     let (s, current, trial) = install(state(), true);
     assert!(!trial);
@@ -372,8 +433,10 @@ fn main() {
 
     // The same release still has to pass a trial. Missing confirmation restores B.
     let a_id = hash(&same_a[..HEADER]);
-    assert!(upload(&same_a, a_id).unwrap());
-    prepare(s).unwrap();
+    committed_transfer(&same_a, a_id)
+        .unwrap()
+        .prepare(s)
+        .unwrap();
     assert!(install(state(), false).2);
     let (s, restored, trial) = install(state(), false);
     assert!(!trial);
@@ -382,8 +445,10 @@ fn main() {
 
     // Reinstall the exact same signed bundle in each direction.
     for (payload, digest, slot) in [(&same_a, a_id, SLOT_A), (&next, id, SLOT_B)] {
-        assert!(upload(payload, digest).unwrap());
-        prepare(state()).unwrap();
+        committed_transfer(payload, digest)
+            .unwrap()
+            .prepare(state())
+            .unwrap();
         assert!(install(state(), false).2);
         let (confirmed, active, trial) = install(state(), true);
         assert!(!trial);
@@ -396,13 +461,8 @@ fn main() {
     println!("Same-version reinstall B -> A -> B and failed trial recovery passed");
     let s = state();
     let lower = std::fs::read("target/test-data/test-lower.img").unwrap();
-    assert!(upload(&lower, hash(&lower[..HEADER])).unwrap());
-    prepare(s).unwrap();
-    assert!(install(state(), false).2);
-    let (s, current, trial) = install(state(), true);
-    assert!(!trial);
-    assert_eq!(current.slot, SLOT_A);
-    assert_eq!((rd(current.slot + 8), current.security), (1, 2));
+    assert!(upload(&lower, hash(&lower[..HEADER])).is_none());
+    assert_eq!(release_status(rd, SLOT_B), [8, 2, 2, 2, 0]);
     let spare = if s.addr == STATE { STATE + PAGE } else { STATE };
     program(spare, &[11; 104]);
     assert_eq!(state().seq, s.seq);

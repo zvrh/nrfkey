@@ -9,8 +9,10 @@ pub fn wr(a: usize, v: u32) {
 }
 
 // The application may write only credential storage. The bootloader also manages root, state and image pages.
-const WRITE_START: usize = if cfg!(feature = "boot") {
-    ROOT
+const WRITE_START: usize = if cfg!(feature = "stage0") {
+    BOOT
+} else if cfg!(feature = "boot") {
+    REQUEST
 } else {
     STORAGE
 };
@@ -56,14 +58,14 @@ pub fn program(a: usize, data: &[u8]) {
 }
 
 pub fn bytes(a: usize, n: usize) -> &'static [u8] {
-    assert!((ROOT..=FLASH_END).contains(&a) && n <= FLASH_END - a);
+    assert!((BOOT..=FLASH_END).contains(&a) && n <= FLASH_END - a);
     unsafe { core::slice::from_raw_parts(a as *const u8, n) }
 }
 
-#[cfg(feature = "boot")]
-pub fn provision_lock() -> bool {
+#[cfg(all(feature = "boot", not(feature = "stage0")))]
+pub fn provision_lock(code: u32) -> bool {
     // Only the explicit touch-authorized lock path requests SWD protection.
-    if !rev3(rd(0x10000100), rd(0x10000104)) {
+    if lock_request(rd(0x10000100), rd(0x10000104)) != Some(code) {
         return false;
     }
     mode(1);

@@ -26,11 +26,10 @@ For an unlocked board that explicitly needs a full erase, run `probe-rs erase --
 
 ## 2. Program the factory image
 
-Use the release directory printed by the [build script](build.md). Verify the image provenance before flashing. If the publisher supplies a trusted SHA-256 digest, compare it with the value below.
+Use the factory image path printed by the [build script](build.md). Verify the image provenance before flashing. If the publisher supplies a trusted SHA-256 digest, compare it with the value below.
 
 ~~~bash
-read -r -p 'Path to the release directory: ' release
-image="$release/factory.bin"
+image="dist/nrfkey-0.2.4-factory.bin"
 openssl dgst -sha256 "$image"
 ~~~
 
@@ -55,11 +54,7 @@ In high-voltage mode (MAINREGSTATUS bit 0 set), the low three bits of REGOUT0 mu
 
 ## 3. Verify USB enumeration
 
-Connect the board's native USB port with a data cable. Run the management CLI from the repository root in an elevated terminal if Windows restricts raw FIDO access.
-
-~~~bash
-uv run tools/device.py status
-~~~
+Connect the board's native USB port with a data cable. Open the [WebHID console](../README.md#update-over-usb) and connect to NrfKey.
 
 On Linux, grant your user access to both HID interfaces through the system device permissions for CAFE:5284 and CAFE:5285. Avoid running the entire toolchain as root.
 
@@ -72,7 +67,7 @@ Expect USB ID `CAFE:5284`, slot A and the release and security numbers you signe
 | Only the probe appears | Check the native USB data cable, VBUS, D+/D- wiring, supply and 32 MHz crystal |
 | Flash verifies but the key does not enumerate | Check the image origin, boot state and initial storage requirements. Programming a short image leaves later pages untouched |
 | Slow red LED | Check [touch sampling](testing.md) and REGOUT0 in high-voltage mode |
-| The CLI reports access denied | Close other FIDO clients and run the CLI in an elevated terminal. Keep the browser unprivileged |
+| WebHID access denied | Close other maintenance tabs, check site permissions and use a secure origin |
 | Only CAFE:5285 appears | Allow the update receiver to time out, then query status again |
 | SWD reads fail | Check the voltage reference and lock state. Decline automatic recovery if data must be preserved |
 

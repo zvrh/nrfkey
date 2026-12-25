@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<title>NrfKey · 设备管理</title>
+<link rel="stylesheet" href="style.css">
+<main>
+<header><b><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="8" width="19" height="16" rx="6"/><path d="M22 11h7v10h-7M8 16h8m-4-4v8"/></svg>NrfKey</b><span>USB 设备管理</span></header>
+<section>
+<div class="row"><h1 id="name">尚未连接</h1><button id="connect">连接设备</button></div>
+<div class="grid">
+<div>发布版本<strong id="version">—</strong></div>
+<div>安全修复版本<strong id="security">—</strong></div>
+<div>运行槽位<strong id="slot">—</strong></div>
+<div>SWD 保护<strong id="swd">—</strong></div>
+<p id="swdWarning" role="status" hidden>SWD 调试接口未锁定，接触到调试引脚的人可能读取设备密钥或改写固件。</p>
+</div>
+<p>发布密钥指纹</p><code id="key">—</code>
+</section>
+<section>
+<h2>固件更新</h2>
+<label id="picker"><input type="file" id="file" accept=".zip" disabled><span id="filename">选择 NrfKey 更新包 .zip</span></label>
+<div id="target">文件将在本机校验</div>
+<div class="row component"><strong>BOOT</strong><span id="boot">—</span><button disabled id="updateBoot">更新 BOOT</button></div>
+<div class="row component"><strong>APP</strong><span id="app">—</span><button disabled id="updateApp">更新 APP</button></div>
+<div role="status" id="message">请使用桌面版 Chrome 或 Edge，连接一把安全密钥。</div>
+<h3>烧录指示灯</h3>
+<div id="legend"></div>
+</section>
+<details><summary>高级设置 · SWD 调试保护</summary>
+<p>锁定后，恢复调试访问需要全片擦除，所有凭据将永久丢失。</p>
+<button id="lock" disabled>锁定 SWD</button></details>
+</main>
+<dialog id="flow" aria-labelledby="stepTitle" aria-describedby="stepBody">
+  <div role="status" aria-atomic="true">
+    <div id="stepLabel"></div>
+    <h2 id="stepTitle"></h2>
+    <p id="stepBody"></p>
+    <div id="stepLights"></div>
+  </div>
+  <div id="meter" hidden>
+    <progress id="progress" aria-label="固件传输进度" max="1" value="0"></progress>
+    <output id="percent"></output>
+  </div>
+  <div class="row" id="stepActions" hidden>
+    <button id="stepClose" value="cancel">关闭</button>
+    <button id="stepAction" hidden></button>
+  </div>
+</dialog>
+<dialog id="confirmation" aria-labelledby="dialogTitle" aria-describedby="dialogBody dialogNote">
+  <form method="dialog">
+    <h2 id="dialogTitle"></h2>
+    <p id="dialogBody"></p>
+    <div id="dialogLights"></div>
+    <p id="dialogNote"></p>
+    <div class="row">
+      <button value="cancel" autofocus>取消</button>
+      <button id="dialogAccept" value="accept"></button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="app.mjs"></script>
+</html>

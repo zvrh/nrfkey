@@ -2,7 +2,7 @@
 
 [Overview](../README.md) / [Security model](security.md) / [Architecture](architecture.md)
 
-For discoverable credentials, NRFKey encrypts the entire credential record before writing it to flash. For non-discoverable credentials, OpenSK embeds the private key in an encrypted and authenticated credential ID that the relying party stores.
+For discoverable credentials, NrfKey encrypts the entire credential record before writing it to flash. For non-discoverable credentials, OpenSK embeds the private key in an encrypted and authenticated credential ID that the relying party stores.
 
 | Credential type | What the relying party stores | What the device stores |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ flowchart TD
 
 The root page holds a 32-byte random secret and a 32-byte salt in plaintext. The checksum detects corruption. It provides no authentication against a writer who can replace the entire page. The [boot sequence](../src/boot/mod.rs) restricts access before transferring control to the application.
 
-HKDF-SHA384 uses the secret as input key material, the device salt and the exact context string `NRFKey/storage/v2`. The 32-byte output stays in application RAM while the [store](../src/app/store.rs) is open. The [application](../src/app/mod.rs) clears the handoff copy. Firmware release and security numbers do not enter the derivation, so an ordinary update preserves access.
+HKDF-SHA384 uses the secret as input key material, the device salt and the exact context string `NrfKey/storage/v2`. The 32-byte output stays in application RAM while the [store](../src/app/store.rs) is open. The [application](../src/app/mod.rs) clears the handoff copy. Firmware release and security numbers do not enter the derivation, so an ordinary update preserves access.
 
 ## Discoverable credentials
 

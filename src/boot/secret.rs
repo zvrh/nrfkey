@@ -12,7 +12,7 @@ fn storage_key() {
     .expect("invalid root or provisioning state");
     let mut key = Zeroizing::new([0u8; 32]);
     hkdf::Hkdf::<Sha384>::new(Some(bytes(ROOT + 32, 32)), bytes(ROOT, 32))
-        .expand(b"NRFKey/storage/v2", &mut key[..])
+        .expand(b"NrfKey/storage/v2", &mut key[..])
         .unwrap();
     write_mail(&key);
 }

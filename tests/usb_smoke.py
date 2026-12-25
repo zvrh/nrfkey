@@ -5,14 +5,23 @@ from threading import Event, Timer
 
 from fido2.ctap import CtapError
 from fido2.ctap2 import Ctap2
-from fido2.hid import CTAPHID
+from fido2.hid import CTAPHID, CtapHidDevice
 
-from tools.device import normal, status
+
+def normal():
+    devices = [
+        d
+        for d in CtapHidDevice.list_devices()
+        if (d.descriptor.vid, d.descriptor.pid) == (0xCAFE, 0x5284)
+    ]
+    if len(devices) != 1:
+        for device in devices:
+            device.close()
+        raise RuntimeError("Connect exactly one accessible NrfKey")
+    return devices[0]
 
 
 def smoke(dev, selection=False):
-    release, security, locked, slot = status(dev)
-    print(f"NRFKey {release}/{security}, slot {'AB'[slot]}, UICR lock {bool(locked)}")
     ctap = Ctap2(dev)
     versions = ctap.info.versions
     print("Versions", versions, "algorithms", [a["alg"] for a in ctap.info.algorithms])

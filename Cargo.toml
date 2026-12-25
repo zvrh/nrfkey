@@ -1,14 +1,19 @@
 [package]
 name = "nrfkey"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
+
+[package.metadata.firmware]
+boot-version = 2
+app-version = 2
+security-version = 1
 
 [dependencies]
 embedded-storage-async = { version = "0.4.2", optional = true }
 sequential-storage = { version = "=8.0.2", optional = true }
 hkdf = { version = "0.13", default-features = false, optional = true }
 chacha20poly1305 = { version = "0.10.1", optional = true, default-features = false, features = ["alloc"] }
-zeroize = { version = "1.8", default-features = false }
+zeroize = { version = "1.8", optional = true, default-features = false }
 embassy-nrf = { version = "0.11", features = [
     "nrf52840",
     "time-driver-rtc1",
@@ -25,7 +30,7 @@ embedded-alloc = { version = "0.7", optional = true }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 rand_core = { version = "0.10", optional = true }
-p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa"] }
 sha2 = { version = "0.11", default-features = false }
 
 [dependencies.opensk]
@@ -40,8 +45,17 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 
-# Keep the bootloader compact. Application slots have room for faster
-# field arithmetic during PIN negotiation and assertion signing.
+# Keep Stage0 on release. Speed up verification within the BOOT partition.
+[profile.boot]
+inherits = "release"
+
+[profile.boot.package]
+crypto-bigint = { opt-level = 3 }
+primefield = { opt-level = 3 }
+primeorder = { opt-level = 3 }
+p384 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+
 [profile.application]
 inherits = "release"
 opt-level = "s"
@@ -54,8 +68,11 @@ p256 = { opt-level = 3 }
 p384 = { opt-level = 3 }
 
 [features]
+stage0 = []
 slot-b = []
 boot = [
+    "dep:zeroize",
+    "dep:p384",
     "dep:hkdf",
     "dep:embassy-executor",
     "dep:embassy-usb",
@@ -65,6 +82,7 @@ boot = [
 ]
 default = ["app"]
 app = [
+    "dep:zeroize",
     "dep:embedded-storage-async",
     "dep:sequential-storage",
     "dep:embassy-sync",

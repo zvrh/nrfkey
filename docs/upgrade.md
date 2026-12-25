@@ -1,61 +1,52 @@
-# USB updates and recovery
+# Web console and USB updates
 
-[Overview](../README.md) / [Build and sign](build.md) / [Security](security.md)
+[Overview](../README.md) / [Build and sign](build.md) / [简体中文](upgrade.zh-CN.md)
 
-USB updates replace the application in the inactive slot. They preserve the bootloader and its verification key. A blank board requires [initial SWD provisioning](flashing.md).
+From the repository root, start a local server accessible only from this computer.
 
-> **Compatibility**
->
-> The installed bootloader must support the shared [release manifest](architecture.md#shared-release-manifest). A bootloader that expects individually signed applications cannot accept this bundle. USB updates cannot replace the bootloader. Before reprovisioning over SWD, arrange alternative account access and plan for credential loss.
+```bash
+uv run python -m http.server 8000 --bind 127.0.0.1 --directory web
+```
 
-## Choose a compatible release
+Open [NrfKey](http://127.0.0.1:8000/) in desktop Chrome or Edge. You can also serve the page from a trusted HTTPS site. The browser communicates directly with the device over WebHID and verifies firmware files locally. Grant device access only to a page you trust.
 
-The shared manifest carries two positive integers for the entire release. The **release number** identifies the application build. The **security number** sets the minimum security level after the trial succeeds.
+## Update BOOT and APP
 
-| Incoming version compared with the confirmed version | Decision |
+1. Connect one NrfKey and click **连接设备** (Connect device). The console reads the release public key from the device, uses it to verify the package signature and checks the key again after restart.
+2. Select the `nrfkey-<version>.zip` from a [signed build](build.md). Leave it compressed. The browser verifies the signature, target addresses and digests of all three images. Component versions determine which updates are available.
+3. If both components need updates, start with **更新 BOOT** (Update BOOT). Confirm the prompt and release the sensor. Keep your finger off while the LED flashes purple rapidly. When it flashes slowly, touch and hold for five seconds. Solid purple means the device is timing your hold. Release on green. Touch authorization expires after 20 seconds.
+4. Flashing cyan means the device is in DFU mode. No further touch is needed. If prompted, click **连接 NrfKey DFU** (Connect NrfKey DFU) and select that device in the browser. Solid cyan indicates transfer. White indicates verification and commit. Keep the tab in the foreground and the USB cable connected. DFU exits after 45 seconds of inactivity or 180 seconds in total.
+5. The LED briefly turns green on startup. The console reconnects automatically. If it is still waiting after the LED goes out, click **立即重连** (Reconnect now) and select **NrfKey**. If the list is empty, close the chooser to resume automatic detection or try again. Wait for the console to check the versions, active slot, release key and one-time receipt.
+6. If APP is still pending after BOOT succeeds, the console keeps the ZIP selected and shows the current release version. Click **更新 APP** (Update APP) and repeat touch and USB authorization. After a successful trial, the device switches the confirmed slot and the console displays the new release version.
+
+If only one component needs an update, only its button is enabled. If the release version increases while both component counters stay unchanged, an APP trial commits the signed release metadata. Both buttons are disabled when the target release is already installed.
+
+## Version rules
+
+`Cargo.toml` defines the release in `package.version` and the three counters in `package.metadata.firmware` under `boot-version`, `app-version` and `security-version`. None of these values may decrease. After a BOOT update, the effective security fix version is the higher of the installed BOOT and confirmed APP values.
+
+Use `nrfkey-<version>-factory.bin` only for [initial SWD flashing](flashing.md) or recovery.
+
+## Update timing
+
+After a successful update, open the browser developer console and look for the NrfKey timing entry. All values are in milliseconds.
+
+| Field | What it measures |
 | --- | --- |
-| Same security number, different release number | Accept, including a lower release number |
-| Higher security number | Accept, even if the release number decreases |
-| Lower security number | Reject |
-| Identical pair | Accept, including a reinstall of the same signed bundle |
+| `enterDfuMs` | Entering DFU and opening its USB interface |
+| `transferMs` | Sending the firmware |
+| `commitMs` | Waiting for the commit acknowledgement and closing DFU |
+| `restartAndReconnectMs` | Restarting and reopening the normal USB interface |
+| `receiptMs` | Verifying device state and the one-time receipt |
 
-These rules apply after signature, board and slot checks. Increase the security number when a vulnerable release must become ineligible. For traceability, assign a distinct release number to each published build. An identical version pair is allowed even if the signed payloads differ. The device keeps the current state and transition data without a permanent release history.
+Both connection intervals include USB enumeration and any time spent selecting the device manually. At APP commit, BOOT reuses only checks completed during the current DFU session. It verifies the images before the trial on the first restart and verifies them again before confirmation on the second. The console measures both restarts together.
 
-## Confirm a reinstall or rollback
+## Power loss and recovery
 
-After verifying the bundle, the CLI compares the release and security numbers. A lower security number is always rejected. If the release number stays the same or decreases, the CLI shows both transitions and asks `Reinstall firmware? [y/N]` or `Roll back firmware? [y/N]`. This also applies when the security number increases. Once confirmed by the bootloader, the higher security floor prevents a return to lower security levels.
+**Page refresh.** Click **连接设备** (Connect device). If only **NrfKey DFU** appears, select it and leave the device connected. The console waits for the DFU idle timeout and then tries to reconnect to NrfKey. Refreshing clears the transfer session and receipt. Check the installed versions, select the ZIP again and authorize another transfer if needed.
 
-Type `y` or `yes` to proceed. Enter, any other answer, Ctrl+C or end of input cancels before the touch prompt. A higher release number skips the terminal question. Physical authorization is still required for every installation.
+**Device missing from the operating system.** Make sure no write is in progress. Wait for DFU to exit before unplugging and reconnecting the native USB data cable. An SWD probe alone cannot provide WebHID access.
 
-Run the same update command with the signed bundle again. No force flag is required. Confirm the touch prompt and check that the active slot changes. Reinstallation uses the inactive slot and the normal trial boot process. A failed trial restores the previously confirmed slot. The bootloader must support same-version installation.
+**Interrupted update.** If the transfer did not commit, reconnect, check the versions and authorize another attempt if needed. If BOOT is installed and APP is pending, select the same ZIP and continue with APP. If power fails while copying BOOT, Stage 0 resumes the copy from the staging area at power-up. BOOT has no trial rollback. A correctly signed BOOT that fails to start may require SWD recovery.
 
-## Install an update
-
-1. Obtain the signed `.ab` bundle from the publisher. The installed application must support the release key query. No local public key file or SSH agent is required. Close other FIDO clients and connect exactly one key.
-2. From the repository root, check the active slot, version pair and debug lock configuration. Windows may require an elevated terminal.
-
-~~~bash
-uv run tools/device.py status
-~~~
-
-3. Supply the bundle path. The [management CLI](../tools/device.py) reads the P-384 verification key from the connected device and verifies the manifest and both applications before requesting touch. Only the inactive slot receives a 512-byte header and its own payload.
-
-~~~bash
-read -r -p 'Path to the signed .ab bundle: ' bundle
-uv run tools/device.py update "$bundle"
-~~~
-
-4. Compare the displayed SHA-256 fingerprint with the trusted release fingerprint. Check the target slot and version printed by the CLI. Keep your finger off the sensor until the LED flashes purple. Amber means you need to release first. Press once and keep holding while the LED is solid purple. After 5 continuous seconds the LED turns green for about 1.2 seconds. **Release as soon as you see green or the CLI prints `Release now`.** No second press is required. Stop if the LED flashes red.
-5. Keep the key connected. It switches from FIDO HID to a dedicated USB update receiver, verifies the image and starts a trial. The CLI polls for confirmation for about 90 seconds after transfer.
-   The CLI prints `Confirmed` only after matching status, the original release key and a one-time receipt. If either firmware lacks receipt support or power was lost, the CLI exits with an unconfirmed result even if the change succeeded. Verify the physical device and its status before retrying.
-6. Run `status` again. Expect the opposite slot, the requested version pair and unchanged lock configuration.
-
-## Recover from an interruption
-
-- **Release key unavailable.** Check the installed application. For a device with a compatible shared-manifest bootloader but no key query, use its matching management client and trusted public key once to install an application with query support.
-- **Hold interrupted.** A release before approval clears the timer. Wait for flashing purple, then hold again. The entire request expires after 20 seconds. If this repeats without lifting your finger, check that P0.30 rises within each P0.31 pulse throughout the hold. See [capacitive sensing](hardware.md#capacitive-sensing).
-- **No confirmation yet.** The installed application controls the LED and touch feedback. When installing this behavior for the first time, keep the sensor released briefly after starting the command and hold until the CLI confirms authorization. An older application may only show a brief green pulse.
-- **Authorized but the bootloader did not appear.** Release the sensor. Do not press again. Check USB enumeration, access permissions and the cable, then query status before retrying.
-- **Transfer stopped.** The bootloader exits after 15 seconds of inactivity or 180 seconds total. Wait for normal enumeration and check status. A retry requires a new touch and starts at offset zero.
-- **Old slot still active.** The transfer may have stopped before commit or the trial may have failed. Check the image and [boot state machine](architecture.md).
-- **Host timed out.** Reconnect and read status before retrying. Confirm both the requested version and the switch to the opposite slot. Version numbers alone cannot confirm a reinstall. If neither USB interface appears, follow the [diagnostic steps](flashing.md) and preserve stored data.
+**Full chip erase permanently deletes credentials, device keys, firmware and boot state.** Verify the target board, arrange an alternative sign-in method for each account and erase only if you need to reprovision the device. For an unlocked device, use `probe-rs erase --chip nRF52840_xxAA`. A locked device requires CTRL-AP ERASEALL through a debugger. Flash the factory image and enroll credentials again. See [debug protection](security.md).
